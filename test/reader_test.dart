@@ -175,11 +175,12 @@ void main() {
     return reading;
   }
 
-  testWidgets('spread turns by two and centers an odd last page across chapter changes',
+  testWidgets('spread turns by two and keeps an odd last page on the left across chapter changes',
       (tester) async {
     final reading = await openSpread(tester);
     final printed = find.byType(PrintedPage);
     expect(printed, findsNWidgets(2));
+    final left = tester.getRect(printed.first);
     expect(find.text('1–2  /  3'), findsOneWidget);
     await tester.tapAt(const Offset(600, 390));
     await tester.pumpAndSettle();
@@ -191,7 +192,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(printed, findsOneWidget);
     expect(find.text('3  /  3'), findsOneWidget);
-    expect(tester.getCenter(printed).dx, 600);
+    expect(tester.getRect(printed), left);
+    expect(find.byType(VerticalDivider), findsOneWidget);
     final last = reading.anchor;
     await tester.tapAt(const Offset(1100, 390));
     await tester.pumpAndSettle();
@@ -203,10 +205,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(reading.chapter, 0);
     expect(reading.anchor, last);
+    expect(tester.getRect(printed), left);
     await tester.tap(find.byTooltip('上一页'));
     await tester.pumpAndSettle();
     expect(reading.anchor, beginning);
     expect(printed, findsNWidgets(2));
+  });
+
+  testWidgets('odd last page aligns ink with the text and ignores the pen on the blank right page',
+      (tester) async {
+    final reading = await openSpread(tester);
+    await tester.tap(find.byTooltip('下一页'));
+    await tester.pumpAndSettle();
+    final printed = find.byType(PrintedPage);
+    final page = tester.widget<PrintedPage>(printed).page;
+    final ink = find.descendant(of: find.byType(WritingSurface), matching: find.byType(ClipRect));
+    expect(tester.getRect(ink), tester.getRect(printed));
+    await tester.tapAt(const Offset(750, 390), kind: PointerDeviceKind.stylus);
+    await tester.pumpAndSettle();
+    expect(reading.notes, isEmpty);
+    final point = page.lines.first.glyphBox(2).center;
+    await tester.tapAt(tester.getTopLeft(printed) + point, kind: PointerDeviceKind.stylus);
+    await tester.pumpAndSettle();
+    final mark = reading.notes[0]!.single;
+    expect((mark.project(page).single.samples.first.point - point).distance, lessThan(.01));
   });
 
   testWidgets('right-side ink uses local coordinates, survives rotation and rejects the other palm',

@@ -83,8 +83,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       // Lock the stroke to its starting page. Touch gestures span the whole spread.
       final width = widget.page.size.width;
       final right = widget.rightPage != null && e.localPosition.dx >= context.size!.width / 2;
-      final gap = context.size!.width - width;
-      _origin = Offset(widget.rightPage == null ? gap / 2 : right ? gap : 0, 0);
+      _origin = Offset(right ? context.size!.width - width : 0, 0);
       if (!(Offset.zero & widget.page.size).contains(e.localPosition - _origin)) return;
       _ink.page = right ? widget.rightPage : widget.page;
       _pen = e.pointer;
@@ -167,7 +166,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       onPointerCancel: (e) {
         if (_pen == e.pointer || _finger?.pointer == e.pointer) _reset();
       },
-      child: Row(mainAxisAlignment: _traces.length == 2 ? MainAxisAlignment.spaceBetween : MainAxisAlignment.center,
+      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
         textDirection: TextDirection.ltr,
         children: [
           for (final page in _traces.keys)

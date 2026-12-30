@@ -364,12 +364,12 @@ class _ReaderState extends State<Reader> {
     return Column(children: [
       if (!focus) _header(context, compact),
       Expanded(child: Stack(fit: StackFit.expand, children: [
-        Row(mainAxisAlignment: visible.length == 2 ? MainAxisAlignment.spaceBetween : MainAxisAlignment.center,
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
             textDirection: TextDirection.ltr, children: [
           for (final page in visible)
             SizedBox(width: pageSize.width, child: PrintedPage(chapter, page, papers[reading.paper])),
         ]),
-        if (visible.length == 2)
+        if (spread)
           Center(child: VerticalDivider(width: 1, thickness: .8, indent: 18, endIndent: 18,
               color: muted.withValues(alpha: .2))),
         WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
