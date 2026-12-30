@@ -618,6 +618,53 @@ void main() {
     expect(reading.notes[0]!.single, same(first));
   });
 
+  testWidgets('the hint outlines the note, connects to the glyph and magnifies a short link',
+      (tester) async {
+    await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final line = page.lines[3];
+    final glyph = line.glyphBox(line.end - 1);
+    final hint = find.byType(AnchorHint);
+    final paint = find.descendant(of: hint, matching: find.byType(CustomPaint));
+    await tester.tapAt(glyph.centerRight.translate(22, 0), kind: PointerDeviceKind.stylus);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(tester.renderObject(paint), paints..path());
+    expect(tester.renderObject(paint), isNot(paints..line()));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(tester.renderObject(paint), paints..rrect()..line()..circle());
+    expect(tester.renderObject(paint), isNot(paints..paragraph()));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..circle(style: PaintingStyle.stroke)
+        ..rrect(style: PaintingStyle.fill)..paragraph());
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(tester.widget<Opacity>(find.descendant(of: hint, matching: find.byType(Opacity))).opacity,
+        inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+  });
+
+  testWidgets('reduced motion shows the complete anchor without shortening the hint',
+      (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final glyph = page.lines[3].glyphBox(2);
+    await tester.tapAt(glyph.center, kind: PointerDeviceKind.stylus);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    final hint = find.byType(AnchorHint);
+    final paint = find.descendant(of: hint, matching: find.byType(CustomPaint));
+    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..paragraph());
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..paragraph());
+    await tester.pumpAndSettle();
+    expect(hint, findsNothing);
+  });
+
   testWidgets('a timed note keeps the first glyph across margins and stops on page or tool changes',
       (tester) async {
     final reading = await openSpread(tester);

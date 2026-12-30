@@ -186,24 +186,47 @@ class AnchorEditor extends ChangeNotifier {
   }
 }
 
-class AnchorHint extends StatelessWidget {
+class AnchorHint extends StatefulWidget {
   final AnchorEditor editor;
   final BookPage page;
   final VoidCallback onEnd;
   const AnchorHint(this.editor, this.page, {super.key, required this.onEnd});
 
   @override
+  State<AnchorHint> createState() => _AnchorHintState();
+}
+
+class _AnchorHintState extends State<AnchorHint> with SingleTickerProviderStateMixin {
+  // Keep the static hint readable for the full duration with reduced motion.
+  late final _progress = AnimationController(vsync: this,
+      duration: const Duration(milliseconds: 2400), animationBehavior: AnimationBehavior.preserve);
+
+  @override
+  void initState() {
+    super.initState();
+    _progress.forward().then((_) {
+      if (mounted) widget.onEnd();
+    });
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return IgnorePointer(child: TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1), duration: const Duration(milliseconds: 1500),
-      onEnd: onEnd,
-      builder: (context, t, _) {
-        final opacity = math.min(1.0, math.min(t / .12, (1 - t) / .28));
-        return Opacity(opacity: reduceMotion ? 1 : opacity, child: CustomPaint(
-          painter: AnchorPainter(editor, page, accent,
-              reveal: reduceMotion ? 1 : Curves.easeOut.transform((t / .35).clamp(0.0, 1.0))),
+    return IgnorePointer(child: AnimatedBuilder(
+      animation: reduceMotion ? kAlwaysCompleteAnimation : _progress,
+      builder: (context, _) {
+        final t = _progress.value;
+        final fade = const Interval(.82, 1, curve: Curves.easeInOut).transform(t);
+        return Opacity(opacity: reduceMotion ? 1 : 1 - fade, child: CustomPaint(
+          painter: AnchorPainter(widget.editor, widget.page, accent,
+              reveal: reduceMotion ? 1 : const Interval(0, .58).transform(t)),
         ));
       },
     ));
@@ -241,35 +264,55 @@ class AnchorPainter extends CustomPainter {
       canvas.restore();
     }
     final frame = RRect.fromRectAndRadius(box, const Radius.circular(5));
-    canvas.drawRRect(frame, pen..strokeWidth = 1.2);
-    var near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
-    if (reveal != null && (near - handle).distance < 8) near = frame.outerRect.centerRight;
-    final tip = Offset.lerp(near, handle, reveal ?? 1)!;
-    canvas.drawLine(near, tip, pen..strokeWidth = 1.5);
-    if (reveal != null && reveal! < 1) {
-      canvas.drawCircle(tip, 3.5, Paint()..color = accent);
+    final t = reveal ?? 1.0;
+    final outline = const Interval(0, .28, curve: Curves.easeInOut).transform(t);
+    if (outline < 1) {
+      final contour = (Path()..addRRect(frame)).computeMetrics().first;
+      canvas.drawPath(contour.extractPath(0, contour.length * outline), pen..strokeWidth = 1.8);
       return;
     }
+    canvas.drawRRect(frame, pen..strokeWidth = reveal == null ? 1.2 : 1.8);
+    var near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
+    final gap = (near - handle).distance;
+    if (reveal != null && gap < 8) near = handle.dx < box.center.dx ? box.centerLeft : box.centerRight;
+    final link = const Interval(.28, .66, curve: Curves.easeInOut).transform(t);
+    final tip = Offset.lerp(near, handle, link)!;
+    canvas.drawLine(near, tip, pen..strokeWidth = reveal == null ? 1.5 : 2);
+    if (link < 1) {
+      canvas.drawCircle(tip, 9, Paint()..color = accent.withValues(alpha: .16));
+      canvas.drawCircle(tip, 4.5, Paint()..color = accent);
+      return;
+    }
+    final pulse = Curves.easeOut.transform(const Interval(.66, 1).transform(t));
+    if (pulse < 1) {
+      canvas.drawCircle(handle, 8 + 15 * pulse, Paint()
+        ..style = PaintingStyle.stroke..strokeWidth = 2
+        ..color = accent.withValues(alpha: .6 * (1 - pulse)));
+    }
     final highlight = RRect.fromRectAndRadius(glyph, const Radius.circular(4));
-    canvas.drawRRect(highlight, Paint()..color = accent.withValues(alpha: .18));
+    canvas.drawRRect(highlight, Paint()..color = accent.withValues(alpha: .18 + .22 * (1 - pulse)));
     canvas.drawRRect(highlight, pen);
-    canvas.drawCircle(handle, 6.5, Paint()..color = accent);
+    canvas.drawCircle(handle, 6.5 + 2 * (1 - pulse), Paint()..color = accent);
     canvas.drawCircle(handle, 3, Paint()..color = Colors.white);
-    // Also reveal the current character when the handwriting covers its anchor.
-    if (editor._dragging ? editor._preview == null : !glyph.overlaps(frame.outerRect)) return;
+    // A short connector can disappear between the handwriting and the glyph.
+    final magnify = glyph.overlaps(box) || (reveal != null && gap < 28);
+    if (editor._dragging ? editor._preview == null : !magnify) return;
 
     final text = target.line.glyphText(target.glyph);
+    final font = reveal == null ? 23.0 : math.max(26.0, target.line.unit * 1.25);
     final label = TextPainter(
       text: TextSpan(text: text.trim().isEmpty ? '空格' : text, style: TextStyle(
-        fontFamily: 'NotoSerifSC', fontSize: 23, height: 1.2,
+        fontFamily: 'NotoSerifSC', fontSize: font, height: 1.2,
         color: accent.computeLuminance() > .45 ? Colors.black : Colors.white)),
       textDirection: TextDirection.ltr,
     )..layout();
-    final width = math.max(40.0, label.width + 16);
+    final height = math.max(40.0, label.height + 12);
+    final width = math.max(height, label.width + 16);
     final area = editor._dragging ? glyph : glyph.expandToInclude(frame.outerRect);
+    final distance = height / 2 + 12;
     final center = Offset(glyph.center.dx.clamp(width / 2, math.max(width / 2, size.width - width / 2)),
-        area.top > 52 ? area.top - 32 : math.min(area.bottom + 32, size.height - 20));
-    final badge = RRect.fromRectAndRadius(Rect.fromCenter(center: center, width: width, height: 40),
+        area.top > height + 12 ? area.top - distance : math.min(area.bottom + distance, size.height - height / 2));
+    final badge = RRect.fromRectAndRadius(Rect.fromCenter(center: center, width: width, height: height),
         const Radius.circular(10));
     canvas.drawRRect(badge, Paint()..color = accent);
     label.paint(canvas, center - label.size.center(Offset.zero));
