@@ -1,0 +1,34 @@
+name: ink_reader
+description: 页间，支持随文手写的 EPUB 阅读器。
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  archive: ^4.0.7
+  crypto: ^3.0.7
+  file_selector: ^1.1.0
+  html: ^0.15.6
+  path: ^1.9.1
+  path_provider: ^2.1.5
+  xml: ^6.6.1
+  image_size_getter: ^2.4.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/OFL.txt
+    - assets/river.epub
+  fonts:
+    - family: NotoSerifSC
+      fonts:
+        - asset: assets/NotoSerifSC-Regular.otf
