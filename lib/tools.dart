@@ -79,7 +79,7 @@ class PenBar extends StatelessWidget {
             separator,
             if (brush.tool == Tool.anchor)
               SizedBox(width: 200, child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text('点选手写字，拖圆点到原文', style: TextStyle(
+                Text('拖选框移动，拖圆点改锚点', style: TextStyle(
                     fontSize: 14, fontWeight: FontWeight.w600, color: accent)),
                 const Text('点笔画增减选择，点空白取消', style: TextStyle(fontSize: 12)),
               ]))

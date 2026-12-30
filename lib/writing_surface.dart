@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -40,6 +41,9 @@ class _WritingSurfaceState extends State<WritingSurface> {
   PointerDownEvent? _finger;
   int _rejectUntil = 0;
   bool _erase = false;
+  Timer? _pause;
+  BookPage? _notePage, _hintPage;
+  Stroke? _lastStroke;
 
   @override
   void initState() {
@@ -53,10 +57,55 @@ class _WritingSurfaceState extends State<WritingSurface> {
     };
   }
 
+  void _endNote() {
+    _pause?.cancel();
+    _lastStroke = null;
+    _notePage = null;
+    if (_hintPage != null) {
+      _hintPage = null;
+      _editor.clear();
+    }
+  }
+
+  void _saveStroke() {
+    final page = _ink.page!;
+    final traces = _traces[page]!;
+    final previous = _lastStroke;
+    final stroke = Stroke.capture(page, _ink.samples, widget.color, widget.width,
+        widget.tool == Tool.marker, traces, noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
+    if (stroke.group == null) {
+      _endNote();
+      widget.onEdit([...widget.strokes, stroke]);
+      return;
+    }
+    final next = [...widget.strokes, stroke];
+    // Once a margin note extends into the text, let the whole group use the page width.
+    if (previous != null && previous.margin != stroke.margin) {
+      final line = page.lines.firstWhere((l) => l.contains(stroke.anchor));
+      final visible = {for (final trace in traces) trace.stroke: trace};
+      for (var i = next.length - 2; i >= 0 && next[i].groupKey == previous.groupKey; i--) {
+        next[i] = visible[next[i]]!.reanchor(page, line, stroke.anchor.offset, 0, stroke.group!);
+      }
+    }
+    _lastStroke = stroke;
+    _notePage = page;
+    widget.onEdit(next);
+    _pause = Timer(const Duration(seconds: 2), () {
+      _endNote();
+      if (widget.strokes.lastOrNull != stroke) return;
+      _editor.selectGroup(page, _traces[page]!, stroke);
+      setState(() => _hintPage = page);
+    });
+  }
+
   @override
   void didUpdateWidget(WritingSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     final pageChanged = widget.page != oldWidget.page || widget.rightPage != oldWidget.rightPage;
+    if (pageChanged || widget.hidden != oldWidget.hidden || widget.tool != oldWidget.tool ||
+        (widget.strokes != oldWidget.strokes && (_lastStroke == null || widget.strokes.lastOrNull != _lastStroke))) {
+      _endNote();
+    }
     if (widget.hidden != oldWidget.hidden || widget.tool != oldWidget.tool) {
       _editor.clear();
       _reset();
@@ -70,6 +119,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
 
   @override
   void dispose() {
+    _pause?.cancel();
     _editor.dispose();
     _ink.dispose();
     super.dispose();
@@ -106,6 +156,13 @@ class _WritingSurfaceState extends State<WritingSurface> {
         return;
       }
       _erase = widget.tool == Tool.eraser || erasing;
+      if (_hintPage != null) {
+        setState(_endNote);
+      } else if (_erase || _ink.page != _notePage) {
+        _endNote();
+      } else {
+        _pause?.cancel();
+      }
       _sample(e);
     } else if (e.kind == PointerDeviceKind.touch &&
         _clock.elapsedMilliseconds >= _rejectUntil) {
@@ -148,9 +205,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
         }
       } else if (_ink.samples.isNotEmpty) {
         if ((_ink.samples.last.point - (e.localPosition - _origin)).distance > .5) _sample(e);
-        final stroke = Stroke.capture(_ink.page!, _ink.samples, widget.color,
-            widget.width, widget.tool == Tool.marker, _traces[_ink.page]!);
-        widget.onEdit([...widget.strokes, stroke]);
+        _saveStroke();
       }
       _reset();
     } else if (e.pointer == _finger?.pointer) {
@@ -187,6 +242,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       onPointerMove: (e) { if (_pen == e.pointer) _sample(e); },
       onPointerUp: _up,
       onPointerCancel: (e) {
+        if (_pen == e.pointer) _endNote();
         if (_pen == e.pointer && widget.tool == Tool.anchor) _editor.clear();
         if (_pen == e.pointer || _finger?.pointer == e.pointer) _reset();
       },
@@ -196,8 +252,11 @@ class _WritingSurfaceState extends State<WritingSurface> {
           for (final page in _traces.keys)
             SizedBox(width: page.size.width, child: ClipRect(child: Stack(
               alignment: Alignment.topLeft, fit: StackFit.expand, children: [
-                RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page, _traces[page]))),
+                RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page,
+                    _traces[page], widget.tool == Tool.anchor ? _editor : null))),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
+                if (_hintPage == page)
+                  RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
                 if (widget.tool == Tool.anchor && !widget.hidden)
                   RepaintBoundary(child: CustomPaint(painter: AnchorPainter(
                       _editor, page, Theme.of(context).colorScheme.primary))),
@@ -239,8 +298,9 @@ class _InkPainter extends CustomPainter {
   final WritingSurface surface;
   final BookPage page;
   final List<Trace>? traces;
-  _InkPainter(this.ink, this.surface, this.page, [this.traces])
-      : super(repaint: traces == null ? ink : ink.revision);
+  final AnchorEditor? editor;
+  _InkPainter(this.ink, this.surface, this.page, [this.traces, this.editor])
+      : super(repaint: traces == null ? ink : editor?.moving ?? ink.revision);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -276,7 +336,7 @@ class _InkPainter extends CustomPainter {
     if (traces != null) {
       for (final trace in traces!) {
         final stroke = trace.stroke;
-        if (!ink.erased.contains(stroke)) {
+        if (!ink.erased.contains(stroke) && editor?.moving.value.contains(trace) != true) {
           draw(trace.samples, stroke.color, stroke.width, stroke.marker);
         }
       }
@@ -293,6 +353,6 @@ class _InkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_InkPainter oldDelegate) => traces == null ||
-      traces != oldDelegate.traces || surface.night != oldDelegate.surface.night ||
+      traces != oldDelegate.traces || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
       surface.hidden != oldDelegate.surface.hidden;
 }

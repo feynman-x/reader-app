@@ -28,6 +28,20 @@ class BookLine {
     return (glyph?.graphemeClusterCodeUnitRange.start ?? start).clamp(start, end - 1);
   }
 
+  int nearestTextGlyph(double x) {
+    final glyph = nearestGlyph(x);
+    if (glyphText(glyph).trim().isNotEmpty) return glyph;
+    final nonSpace = RegExp(r'\S');
+    final left = text.lastIndexOf(nonSpace, glyph);
+    final right = text.indexOf(nonSpace, glyph);
+    if (left < start) return right >= 0 && right < end ? right : glyph;
+    if (right >= 0 && right < end &&
+        (glyphBox(right).center.dx - x).abs() < (glyphBox(left).center.dx - x).abs()) {
+      return right;
+    }
+    return nearestGlyph(glyphBox(left).center.dx);
+  }
+
   Rect glyphBox(int offset) {
     final glyph = paragraph?.getGlyphInfoAt(offset);
     return glyph?.graphemeClusterLayoutBounds.shift(origin) ?? box;

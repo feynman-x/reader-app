@@ -36,7 +36,7 @@ class Stroke {
   }
 
   factory Stroke.capture(BookPage page, List<Sample> samples, Color color,
-      double width, bool marker, List<Trace> existing) {
+      double width, bool marker, List<Trace> existing, {int? noteId}) {
     final box = boundsOf(samples);
     var line = page.nearestLine(box.center);
     final margin = box.left >= page.rightEdge ? 1 : box.right <= page.margin ? -1 : 0;
@@ -55,6 +55,19 @@ class Stroke {
     } else {
       final handwriting = !marker && line.paragraph != null;
       if (handwriting) {
+        if (noteId != null) {
+          final previous = existing.lastOrNull?.stroke;
+          if (previous != null && previous.group == noteId) {
+            final row = page.lines.firstWhere((l) => l.contains(previous.anchor));
+            return Stroke._relative(page, row, previous.anchor.offset, samples, color,
+                width, false, previous.margin == margin ? margin : 0, null, noteId);
+          }
+          final start = samples.first.point;
+          final row = page.nearestLine(start);
+          if (row.paragraph != null) line = row;
+          return Stroke._relative(page, line, line.nearestTextGlyph(start.dx), samples,
+              color, width, false, margin, null, noteId);
+        }
         group = DateTime.now().microsecondsSinceEpoch;
         // Avoid anchoring a left margin note to the paragraph indent.
         final first = line.text.indexOf(RegExp(r'\S'), line.start);
@@ -143,6 +156,13 @@ class Trace {
   // Rebase the displayed points, including any page-edge corrections, in the new glyph's units.
   Stroke reanchor(BookPage page, BookLine line, int glyph, int margin, int group) =>
       Stroke._relative(page, line, glyph, samples, stroke.color, stroke.width, false, margin, null, group);
+
+  Trace moved(BookPage page, Offset delta, int margin) {
+    final line = page.lines.firstWhere((l) => l.contains(stroke.anchor));
+    final shifted = [for (final s in samples) (point: s.point + delta, pressure: s.pressure)];
+    return Trace(Stroke._relative(page, line, stroke.anchor.offset, shifted, stroke.color,
+        stroke.width, false, margin, null, stroke.group), shifted);
+  }
 
   bool hit(Offset point) {
     final radius = 9 + stroke.width / 2;
