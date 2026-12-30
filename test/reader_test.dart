@@ -5,6 +5,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_reader/anchor_editor.dart';
 import 'package:ink_reader/epub.dart';
 import 'package:ink_reader/ink.dart';
 import 'package:ink_reader/layout.dart';
@@ -112,6 +113,51 @@ void main() {
     }
   });
 
+  test('nearby pen strokes share a character without joining the next one', () {
+    final page = layout(const Size(1200, 540)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    final center = line.glyphBox(9).center;
+    final strokes = <Stroke>[];
+    void add(Offset a, Offset b) {
+      strokes.add(Stroke.capture(page, [sample(a), sample(b)], Colors.black, 2, false,
+          visibleInk(strokes, page)));
+    }
+    add(center.translate(-10, 0), center.translate(10, 0));
+    add(center.translate(0, -9), center.translate(0, 9));
+    add(center.translate(14, 0), center.translate(32, 0));
+    expect(strokes[1].groupKey, strokes.first.groupKey);
+    expect(strokes.last.anchor, isNot(strokes.first.anchor));
+    expect(strokes.last.groupKey, isNot(strokes.first.groupKey));
+  });
+
+  test('rebasing stays in place, survives EPUB export and follows the new glyph after wrapping', () async {
+    final dir = await Directory.systemTemp.createTemp('yejian-anchor-');
+    addTearDown(() => dir.delete(recursive: true));
+    final reading = await Library(dir).read(id: Library.sampleId);
+    final page = layout(const Size(1200, 540)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    final point = line.glyphBox(17).center.translate(0, 8);
+    final mark = Stroke.capture(page, [sample(point)], Colors.blue, 2, false, []);
+    final trace = mark.project(page).single;
+    final edited = trace.reanchor(page, line, 15, 0, 42);
+    expect((edited.project(page).single.samples.single.point - point).distance, lessThan(.01));
+    reading.notes[0] = [edited];
+    await reading.saveInk();
+    final bytes = await (await reading.exportCopy()).readAsBytes();
+    final other = Library(await Directory('${dir.path}/other').create());
+    final restored = (await other.read(importedBytes: bytes)).notes[0]!.single;
+    expect(restored.groupKey, edited.groupKey);
+    expect(restored.anchor, (block: 2, offset: 15));
+    final narrow = layout(const Size(380, 680), font: 24, spacing: 2.25);
+    final target = narrow.pages[narrow.pageAt(restored.anchor)];
+    final row = target.lines.firstWhere((l) => l.contains(restored.anchor));
+    expect(row.start, greaterThan(line.start));
+    final expected = row.glyphBox(15).center + (point - line.glyphBox(15).center) * (row.unit / line.unit);
+    final projected = visibleInk([restored], target).single.samples.single;
+    expect((projected.point - expected).distance, lessThan(.01));
+    expect(projected.pressure, .55);
+  });
+
   test('an ink point on an illustration follows image scale and position', () {
     final original = layout(const Size(1200, 540)).pages.first;
     final image = original.lines.firstWhere((l) => l.block == 1);
@@ -120,6 +166,43 @@ void main() {
     final rotated = layout(const Size(750, 960), font: 27).pages.first;
     final expected = spot(rotated.lines.firstWhere((l) => l.block == 1));
     expect((dot.project(rotated).single.bounds.center - expected).distance, lessThan(.01));
+  });
+
+  test('legacy margin notes can be rebound while images, markers and ranges stay read-only', () {
+    final page = layout(const Size(1200, 540)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    final image = page.lines.firstWhere((l) => l.paragraph == null);
+    final old = Stroke((block: 2, offset: 2), null, Colors.blue, 2, false,
+        [sample(const Offset(-1, 0))], margin: -1);
+    final strokes = [
+      Stroke.fromJson(jsonDecode(jsonEncode(old))),
+      Stroke.capture(page, [sample(image.box.center)], Colors.black, 2, false, []),
+      Stroke.capture(page, [sample(line.glyphBox(5).center)], Colors.yellow, 12, true, []),
+      Stroke.capture(page, [sample(line.glyphBox(7).center), sample(line.glyphBox(12).center)],
+          Colors.black, 2, false, []),
+    ];
+    final traces = visibleInk(strokes, page);
+    final editor = AnchorEditor();
+    addTearDown(editor.dispose);
+    final target = line.glyphBox(14).center;
+    for (final trace in traces.skip(1)) {
+      final point = trace.samples.first.point;
+      editor.start(page, point);
+      expect(editor.finish(point, traces, strokes), isNull);
+      editor.start(page, point);
+      expect(editor.finish(target, traces, strokes), isNull);
+    }
+    final point = traces.first.bounds.center;
+    editor.start(page, point);
+    editor.finish(point, traces, strokes);
+    editor.start(page, line.glyphBox(2).bottomCenter);
+    expect(editor.finish(image.box.center, traces, strokes), isNull);
+    editor.start(page, line.glyphBox(2).bottomCenter);
+    final changed = editor.finish(target, traces, strokes)!;
+    expect(changed.first.anchor, (block: 2, offset: 14));
+    expect(changed.first.margin, -1);
+    expect(visibleInk(changed, page).first.bounds.center, point);
+    expect(changed.skip(1), strokes.skip(1));
   });
 
   test('a margin check mark follows its word vertically but stays outside the text', () {
@@ -175,6 +258,77 @@ void main() {
     return reading;
   }
 
+  testWidgets('finger taps use thirds of the full reading area in both orientations', (tester) async {
+    final reading = await openSpread(tester);
+    for (final size in const [Size(1200, 760), Size(750, 1200)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final third = size.width / 3;
+      Future<void> tap(double x) async {
+        await tester.tapAt(Offset(x, size.height / 2));
+        await tester.pumpAndSettle();
+      }
+      await tap(third);
+      expect(find.byTooltip('阅读设置'), findsNothing);
+      await tap(2 * third - 1);
+      expect(find.byTooltip('阅读设置'), findsOneWidget);
+      expect(reading.anchor, beginning);
+      await tap(2 * third);
+      expect(reading.anchor, isNot(beginning));
+      await tap(third - 1);
+      expect(reading.anchor, beginning);
+      expect(find.byTooltip('阅读设置'), findsOneWidget);
+    }
+  });
+
+  testWidgets('floating controls keep the same pages and ink coordinates in both orientations',
+      (tester) async {
+    final reading = await openSpread(tester);
+    for (final size in const [Size(1200, 760), Size(750, 1200)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final surface = find.byType(WritingSurface);
+      final before = tester.widget<WritingSurface>(surface);
+      final anchor = reading.anchor;
+      final printed = find.byType(PrintedPage);
+      final rect = tester.getRect(printed.first);
+      Future<void> toggle(Offset point) async {
+        await tester.tapAt(point);
+        await tester.pumpAndSettle();
+        final after = tester.widget<WritingSurface>(surface);
+        expect(after.page, same(before.page));
+        expect(after.rightPage, same(before.rightPage));
+        expect(tester.getRect(printed.first), rect);
+        expect(tester.getRect(surface), Offset.zero & size);
+        expect(reading.anchor, anchor);
+      }
+      await toggle(size.center(Offset.zero));
+      expect(find.byTooltip('阅读设置'), findsNothing);
+      await toggle(size.center(Offset.zero));
+      expect(find.byTooltip('钢笔'), findsOneWidget);
+      await toggle(tester.getCenter(find.byTooltip('隐藏批注')));
+      expect(find.byTooltip('钢笔'), findsNothing);
+      await toggle(tester.getCenter(find.byTooltip('显示批注')));
+      expect(find.byTooltip('钢笔'), findsOneWidget);
+    }
+  });
+
+  testWidgets('floating controls intercept taps and pen input over the page', (tester) async {
+    final reading = await openSpread(tester);
+    const bars = [Offset(500, 28), Offset(500, 740)];
+    for (final point in bars) {
+      await tester.tapAt(point);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读设置'), findsOneWidget);
+    }
+    for (final point in [...bars, tester.getCenter(find.byTooltip('钢笔'))]) {
+      await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+      await tester.pumpAndSettle();
+    }
+    expect(reading.notes, isEmpty);
+    expect(reading.anchor, beginning);
+  });
+
   testWidgets('spread turns by two and keeps an odd last page on the left across chapter changes',
       (tester) async {
     final reading = await openSpread(tester);
@@ -224,7 +378,7 @@ void main() {
     await tester.tapAt(const Offset(750, 390), kind: PointerDeviceKind.stylus);
     await tester.pumpAndSettle();
     expect(reading.notes, isEmpty);
-    final point = page.lines.first.glyphBox(2).center;
+    final point = page.lines[1].glyphBox(2).center;
     await tester.tapAt(tester.getTopLeft(printed) + point, kind: PointerDeviceKind.stylus);
     await tester.pumpAndSettle();
     final mark = reading.notes[0]!.single;
@@ -270,6 +424,105 @@ void main() {
     expect(reading.notes[0], isEmpty);
   });
 
+  testWidgets('dragging a right-page anchor previews, saves a whole character and supports undo',
+      (tester) async {
+    final reading = await openSpread(tester);
+    final printed = find.byType(PrintedPage).last;
+    final page = tester.widget<PrintedPage>(printed).page;
+    final origin = tester.getTopLeft(printed);
+    final glyph = page.lines[3].glyphBox(2).shift(origin);
+    const pen = PointerDeviceKind.stylus;
+    final a = glyph.center.translate(-5, 0), b = glyph.center.translate(5, 0);
+    await tester.tapAt(a, kind: pen);
+    await tester.pumpAndSettle();
+    await tester.tapAt(b, kind: pen);
+    await tester.pumpAndSettle();
+    final before = reading.notes[0]!;
+    expect(before.last.groupKey, before.first.groupKey);
+    await tester.tap(find.byTooltip('锚点'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(a, kind: pen);
+    await tester.pump();
+    final dest = page.lines[4];
+    final drag = await tester.startGesture(glyph.bottomCenter, kind: pen);
+    await drag.moveTo(origin + dest.glyphBox(3).center);
+    await tester.pump();
+    expect(reading.notes[0], same(before));
+    await drag.up();
+    await tester.pumpAndSettle();
+    final after = reading.notes[0]!;
+    expect(after.first.anchor, (block: dest.block, offset: 3));
+    expect(after.last.groupKey, after.first.groupKey);
+    expect(reading.anchor, after.first.anchor);
+    for (final (i, trace) in visibleInk(after, page).indexed) {
+      expect((origin + trace.bounds.center - [a, b][i]).distance, lessThan(.01));
+    }
+    tester.view.physicalSize = const Size(760, 1200);
+    await tester.pumpAndSettle();
+    final portrait = tester.widget<PrintedPage>(find.byType(PrintedPage)).page;
+    expect(visibleInk(after, portrait), hasLength(2));
+    expect(find.byType(VerticalDivider), findsNothing);
+    final row = portrait.lines.firstWhere((l) => l.contains(after.first.anchor));
+    final top = tester.getTopLeft(find.byType(PrintedPage));
+    final again = await tester.startGesture(top + row.glyphBox(3).bottomCenter, kind: pen);
+    await again.moveTo(top + row.glyphBox(2).center);
+    await again.up();
+    await tester.pumpAndSettle();
+    expect(reading.notes[0]!.first.anchor, (block: row.block, offset: 2));
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pumpAndSettle();
+    expect(reading.notes[0], same(after));
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pumpAndSettle();
+    expect(reading.notes[0], same(before));
+    await tester.tap(find.byTooltip('重做'));
+    await tester.pumpAndSettle();
+    expect(reading.notes[0], same(after));
+  });
+
+  testWidgets('anchor selection can remove and add strokes, invalid or cancelled drops change nothing',
+      (tester) async {
+    final reading = await openSpread(tester);
+    final printed = find.byType(PrintedPage).first;
+    final page = tester.widget<PrintedPage>(printed).page;
+    final origin = tester.getTopLeft(printed);
+    final glyph = page.lines[3].glyphBox(2).shift(origin);
+    final a = glyph.center.translate(-5, 0), b = glyph.center.translate(5, 0);
+    final c = origin + page.lines[4].glyphBox(3).center;
+    Future<void> tap(Offset point) async {
+      await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+      await tester.pumpAndSettle();
+    }
+    await tap(a);
+    await tap(b);
+    await tap(c);
+    final before = reading.notes[0]!;
+    await tester.tap(find.byTooltip('锚点'));
+    await tester.pumpAndSettle();
+    final dest = origin + page.lines[5].glyphBox(2).center;
+    Future<void> dragTo(Offset point, {bool cancel = false}) async {
+      final drag = await tester.startGesture(glyph.bottomCenter, kind: PointerDeviceKind.stylus);
+      await drag.moveTo(point);
+      await tester.pump();
+      await (cancel ? drag.cancel() : drag.up());
+      await tester.pumpAndSettle();
+    }
+    await tap(a);
+    await dragTo(dest, cancel: true);
+    await tap(a);
+    await dragTo(dest.translate(606, 0));
+    await dragTo(origin + page.lines[5].glyphBox(0).center);
+    expect(reading.notes[0], same(before));
+    await tap(b);
+    await tap(c);
+    await dragTo(dest);
+    final after = reading.notes[0]!;
+    expect(after.first.anchor, (block: page.lines[5].block, offset: 2));
+    expect(after[1], same(before[1]));
+    expect(after.last.groupKey, after.first.groupKey);
+    expect(after, hasLength(3));
+  });
+
   testWidgets('touch turns pages, only the stylus draws, palm and cancel do not commit',
       (tester) async {
     final page = layout(const Size(800, 600)).pages.first;
@@ -305,8 +558,8 @@ void main() {
 
 class _SpreadReading extends Reading {
   _SpreadReading() : super(Book('test', '书', '', null, [
-    Chapter('一', List.generate(27, (i) => Block('段落 $i'))),
-    Chapter('二', List.generate(13, (i) => Block('段落 $i'))),
+    Chapter('一', List.generate(33, (i) => Block('段落 $i'))),
+    Chapter('二', List.generate(18, (i) => Block('段落 $i'))),
   ]), Directory.systemTemp, {});
 
   @override

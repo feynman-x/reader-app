@@ -38,7 +38,7 @@ class PenBar extends StatelessWidget {
       return Tooltip(message: name, child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () {
-          brush.tool = type;
+          brush.tool = active && type == Tool.anchor ? Tool.pen : type;
           change();
         },
         child: Container(
@@ -48,7 +48,9 @@ class PenBar extends StatelessWidget {
             color: active ? accent.withValues(alpha: .12) : null,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Center(child: Transform.rotate(angle: .56, child: CustomPaint(
+          child: Center(child: type == Tool.anchor
+              ? Icon(Icons.anchor_rounded, size: 23, color: active ? accent : null)
+              : Transform.rotate(angle: .56, child: CustomPaint(
             size: const Size(18, 31),
             painter: _ToolPainter(type, inkColors[brush.pen], highlights[brush.marker], night),
           ))),
@@ -73,7 +75,15 @@ class PenBar extends StatelessWidget {
             tool(Tool.pen, '钢笔'),
             tool(Tool.marker, '荧光笔'),
             tool(Tool.eraser, '橡皮擦'),
+            tool(Tool.anchor, '锚点'),
             separator,
+            if (brush.tool == Tool.anchor)
+              SizedBox(width: 200, child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('点选手写字，拖圆点到原文', style: TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w600, color: accent)),
+                const Text('点笔画增减选择，点空白取消', style: TextStyle(fontSize: 12)),
+              ]))
+            else ...[
             for (var i = 0; i < brush.colors.length; i++)
               Semantics(label: (brush.highlighting ? ['黄色','珊瑚色','浅蓝色','浅绿色']
                   : ['墨黑','朱红','蓝色','绿色'])[i], button: true,
@@ -109,6 +119,7 @@ class PenBar extends StatelessWidget {
                   ])),
               ],
             ),
+            ],
             separator,
             IconButton(tooltip: '撤销', icon: const Icon(Icons.undo_rounded), onPressed: undo),
             IconButton(tooltip: '重做', icon: const Icon(Icons.redo_rounded), onPressed: redo),

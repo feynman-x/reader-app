@@ -76,8 +76,11 @@ class _ReaderState extends State<Reader> {
       if (undo.length > 80) undo.removeAt(0);
       redo.clear();
     }
-    if (value.length > strokes.length && _firstPage(_layout!.pageAt(value.last.anchor)) == _index) {
-      reading.anchor = value.last.anchor;
+    // Keep the edited character in view when the next layout changes pagination.
+    final edited = value.length > strokes.length ? value.last : value.length == strokes.length
+        ? value.indexed.where((s) => s.$2 != strokes[s.$1]).firstOrNull?.$2 : null;
+    if (edited != null && _firstPage(_layout!.pageAt(edited.anchor)) == _index) {
+      reading.anchor = edited.anchor;
     }
     setState(() {
       reading.notes[reading.chapter] = value;
@@ -341,13 +344,11 @@ class _ReaderState extends State<Reader> {
   Widget _content(BuildContext context, BoxConstraints constraints) {
     final size = constraints.biggest;
     final compact = size.width < 600;
-    final header = focus ? 0.0 : compact ? 54.0 : 68.0;
-    final toolbar = focus || hidden ? 0.0 : math.min(1.0, (size.width - 20) / 510) * 64 + 12;
-    final footer = focus ? 0.0 : 48.0;
+    const footer = 48.0;
     final spread = reading.landscapeSpread && MediaQuery.orientationOf(context) == Orientation.landscape;
     _columns = spread ? 2 : 1;
     final pageWidth = spread ? (size.width - 12) / 2 : size.width;
-    final pageSize = Size(pageWidth, math.max(1, size.height - header - toolbar - footer));
+    final pageSize = Size(pageWidth, size.height);
     final key = (pageSize, spread, reading.font, reading.spacing, foreground, reading.chapter);
     if (key != _layoutKey) {
       _layoutKey = key;
@@ -361,25 +362,25 @@ class _ReaderState extends State<Reader> {
     }
     _index = _firstPage(_layout!.pageAt(reading.anchor));
     final visible = pages.sublist(_index, _end);
-    return Column(children: [
-      if (!focus) _header(context, compact),
-      Expanded(child: Stack(fit: StackFit.expand, children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            textDirection: TextDirection.ltr, children: [
-          for (final page in visible)
-            SizedBox(width: pageSize.width, child: PrintedPage(chapter, page, papers[reading.paper])),
-        ]),
-        if (spread)
-          Center(child: VerticalDivider(width: 1, thickness: .8, indent: 18, endIndent: 18,
-              color: muted.withValues(alpha: .2))),
-        WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
-            strokes: strokes, tool: brush.tool, hidden: hidden, night: night,
-            color: brush.color, width: brush.width, onEdit: _edit,
-            onFocus: () => setState(() => focus = !focus), onTurn: _turn),
-      ])),
+    Widget bar(Widget child) => Material(color: papers[reading.paper],
+        elevation: 3, shadowColor: Colors.black26, surfaceTintColor: Colors.transparent, child: child);
+    return Stack(fit: StackFit.expand, children: [
+      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          textDirection: TextDirection.ltr, children: [
+        for (final page in visible)
+          SizedBox(width: pageSize.width, child: PrintedPage(chapter, page, papers[reading.paper])),
+      ]),
+      if (spread)
+        Center(child: VerticalDivider(width: 1, thickness: .8, indent: 18, endIndent: 18,
+            color: muted.withValues(alpha: .2))),
+      WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
+          strokes: strokes, tool: brush.tool, hidden: hidden, night: night,
+          color: brush.color, width: brush.width, onEdit: _edit,
+          onFocus: () => setState(() => focus = !focus), onTurn: _turn),
+      if (!focus)
+        Positioned(top: 0, left: 0, right: 0, child: bar(_header(context, compact))),
       if (!focus && !hidden)
-        SizedBox(height: toolbar, child: Center(child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+        Positioned(bottom: footer + 8, left: 10, right: 10, child: Center(
           child: PenBar(brush, change: () => setState(() {}),
             undo: undo.isEmpty ? null : () {
               redo.add(strokes);
@@ -390,8 +391,9 @@ class _ReaderState extends State<Reader> {
               _edit(redo.removeLast(), history: true);
             },
           ),
-        ))),
-      if (!focus) SizedBox(height: footer, child: _footer(compact)),
+        )),
+      if (!focus)
+        Positioned(bottom: 0, left: 0, right: 0, height: footer, child: bar(_footer(compact))),
     ]);
   }
 

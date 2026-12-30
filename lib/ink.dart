@@ -3,7 +3,7 @@ import 'dart:ui';
 
 import 'layout.dart';
 
-enum Tool { pen, marker, eraser }
+enum Tool { pen, marker, eraser, anchor }
 
 typedef Sample = ({Offset point, double pressure});
 
@@ -19,13 +19,15 @@ class Stroke {
   final Anchor anchor;
   final int? rangeEnd;
   final int margin;
+  final int? group;
+  (Anchor, int, int?) get groupKey => (anchor, margin, group);
   final Color color;
   final double width;
   final bool marker;
   final List<Sample> points;
 
   Stroke(this.anchor, this.rangeEnd, this.color, this.width, this.marker, this.points,
-      {this.margin = 0});
+      {this.margin = 0, this.group});
 
   static Offset _origin(BookPage page, Rect glyph, int margin, bool range) {
     if (margin < 0) return Offset(page.margin, glyph.center.dy);
@@ -45,12 +47,19 @@ class Stroke {
         line.box.overlaps(box.inflate(1)) && box.left >= line.box.left - line.unit &&
         box.right <= line.box.right + line.unit;
     int? end;
+    int? group;
     var glyph = line.nearestGlyph(isRange ? box.left : box.center.dx);
     if (isRange) {
       final last = line.nearestGlyph(box.right);
       if (last > glyph) end = last + 1;
     } else {
-      // Adjacent strokes in a handwritten word share one glyph anchor.
+      final handwriting = !marker && line.paragraph != null;
+      if (handwriting) {
+        group = DateTime.now().microsecondsSinceEpoch;
+        // Avoid anchoring a left margin note to the paragraph indent.
+        final first = line.text.indexOf(RegExp(r'\S'), line.start);
+        if (first > glyph && first < line.end) glyph = first;
+      }
       for (final trace in existing.reversed) {
         if (trace.stroke.rangeEnd != null || trace.stroke.marker != marker ||
             trace.stroke.margin != margin) {
@@ -60,6 +69,14 @@ class Stroke {
           final previous = trace.stroke.anchor;
           final match = page.lines.where((l) => l.contains(previous)).firstOrNull;
           if (match != null && match.block == line.block) {
+            // Do not chain adjacent characters into one long handwritten note.
+            if (handwriting) {
+              final combined = existing.where((t) => t.stroke.groupKey == trace.stroke.groupKey &&
+                  t.stroke.rangeEnd == null && !t.stroke.marker)
+                  .fold(box, (rect, t) => rect.expandToInclude(t.bounds));
+              if (combined.longestSide > line.unit * 1.65) break;
+              group = trace.stroke.group;
+            }
             line = match;
             glyph = previous.offset;
             break;
@@ -67,6 +84,11 @@ class Stroke {
         }
       }
     }
+    return Stroke._relative(page, line, glyph, samples, color, width, marker, margin, end, group);
+  }
+
+  factory Stroke._relative(BookPage page, BookLine line, int glyph, List<Sample> samples,
+      Color color, double width, bool marker, int margin, int? end, int? group) {
     final firstBox = line.glyphBox(glyph);
     final origin = _origin(page, firstBox, margin, end != null);
     final span = end == null ? line.unit : line.glyphBox(end - 1).right - origin.dx;
@@ -74,7 +96,7 @@ class Stroke {
       for (final s in samples)
         (point: Offset((s.point.dx - origin.dx) / math.max(span, .01),
             (s.point.dy - origin.dy) / line.unit), pressure: s.pressure),
-    ], margin: margin);
+    ], margin: margin, group: group);
   }
 
   // A range is intersected with each new line, even across page breaks.
@@ -99,6 +121,7 @@ class Stroke {
   Map<String, dynamic> toJson() => {
     'block': anchor.block, 'offset': anchor.offset, 'end': rangeEnd,
     'margin': margin,
+    if (group != null) 'group': group,
     'color': color.toARGB32(), 'width': width, 'marker': marker,
     'points': [for (final s in points) [s.point.dx, s.point.dy, s.pressure]],
   };
@@ -107,7 +130,7 @@ class Stroke {
     (block: json['block'] as int, offset: json['offset'] as int),
     json['end'], Color(json['color']), json['width'], json['marker'],
     [for (final s in json['points']) (point: Offset(s[0], s[1]), pressure: s[2] as double)],
-    margin: json['margin'] ?? 0,
+    margin: json['margin'] ?? 0, group: json['group'],
   );
 }
 
@@ -117,30 +140,41 @@ class Trace {
   late Rect bounds = boundsOf(samples);
   Trace(this.stroke, this.samples);
 
+  // Rebase the displayed points, including any page-edge corrections, in the new glyph's units.
+  Stroke reanchor(BookPage page, BookLine line, int glyph, int margin, int group) =>
+      Stroke._relative(page, line, glyph, samples, stroke.color, stroke.width, false, margin, null, group);
+
   bool hit(Offset point) {
     final radius = 9 + stroke.width / 2;
-    if (!bounds.inflate(radius).contains(point)) return false;
+    return distanceTo(point, stopWithin: radius) < radius;
+  }
+
+  double distanceTo(Offset point, {double stopWithin = 0}) {
+    final radius = 9 + stroke.width / 2;
+    if (!bounds.inflate(radius).contains(point)) return double.infinity;
+    var distance = double.infinity;
     var a = samples.first.point;
     for (final sample in samples) {
       final ab = sample.point - a;
       final ap = point - a;
       final t = ab.distanceSquared == 0 ? 0.0 :
           ((ap.dx * ab.dx + ap.dy * ab.dy) / ab.distanceSquared).clamp(0.0, 1.0);
-      if ((ap - ab * t).distance < radius) return true;
+      distance = math.min(distance, (ap - ab * t).distanceSquared);
+      if (distance < stopWithin * stopWithin) break;
       a = sample.point;
     }
-    return false;
+    return math.sqrt(distance);
   }
 }
 
 List<Trace> visibleInk(List<Stroke> strokes, BookPage page) {
   final traces = <Trace>[];
-  final groups = <(Anchor, int), Rect>{};
+  final groups = <(Anchor, int, int?), Rect>{};
   for (final stroke in strokes) {
     for (final trace in stroke.project(page)) {
       traces.add(trace);
       if (stroke.rangeEnd == null) {
-        groups.update((stroke.anchor, stroke.margin), (b) => b.expandToInclude(trace.bounds),
+        groups.update(stroke.groupKey, (b) => b.expandToInclude(trace.bounds),
             ifAbsent: () => trace.bounds);
       }
     }
@@ -149,7 +183,7 @@ List<Trace> visibleInk(List<Stroke> strokes, BookPage page) {
   for (final trace in traces) {
     if (trace.stroke.rangeEnd != null) continue;
     final side = trace.stroke.margin;
-    final box = groups[(trace.stroke.anchor, side)]!;
+    final box = groups[trace.stroke.groupKey]!;
     final left = side > 0 ? page.rightEdge : 0.0;
     final right = side < 0 ? page.margin : page.size.width;
     final scale = math.min(1.0, math.min((right - left) / math.max(1, box.width),

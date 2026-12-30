@@ -14,9 +14,10 @@ class BookLine {
   final double unit;
   final Offset origin;
   final ui.Paragraph? paragraph;
+  final String text;
 
   BookLine(this.block, this.start, this.end, this.box, this.unit,
-      this.origin, this.paragraph);
+      this.origin, this.paragraph, [this.text = '']);
 
   bool contains(Anchor anchor) =>
       block == anchor.block && start <= anchor.offset && anchor.offset < end;
@@ -30,6 +31,11 @@ class BookLine {
   Rect glyphBox(int offset) {
     final glyph = paragraph?.getGlyphInfoAt(offset);
     return glyph?.graphemeClusterLayoutBounds.shift(origin) ?? box;
+  }
+
+  String glyphText(int offset) {
+    final range = paragraph?.getGlyphInfoAt(offset)?.graphemeClusterCodeUnitRange;
+    return range == null || range.end > text.length ? '' : text.substring(range.start, range.end);
   }
 }
 
@@ -112,7 +118,7 @@ class ChapterLayout {
         final range = paragraph.getLineBoundary(TextPosition(offset: start));
         final end = line.lineNumber == metrics.length - 1 ? text.length : range.end;
         final rect = Rect.fromLTWH(left + line.left, y, line.width, line.height);
-        pages.last.lines.add(BookLine(i, start, end, rect, em, origin, paragraph));
+        pages.last.lines.add(BookLine(i, start, end, rect, em, origin, paragraph, text));
         start = end;
         top += line.height;
         y += line.height;

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import 'anchor_editor.dart';
 import 'ink.dart';
 import 'layout.dart';
 
@@ -31,6 +32,7 @@ class WritingSurface extends StatefulWidget {
 
 class _WritingSurfaceState extends State<WritingSurface> {
   final _ink = _LiveInk();
+  final _editor = AnchorEditor();
   final _clock = Stopwatch()..start();
   late Map<BookPage, List<Trace>> _traces;
   Offset _origin = Offset.zero;
@@ -54,15 +56,21 @@ class _WritingSurfaceState extends State<WritingSurface> {
   @override
   void didUpdateWidget(WritingSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.page != oldWidget.page || widget.rightPage != oldWidget.rightPage ||
-        widget.strokes != oldWidget.strokes || widget.hidden != oldWidget.hidden) {
+    final pageChanged = widget.page != oldWidget.page || widget.rightPage != oldWidget.rightPage;
+    if (widget.hidden != oldWidget.hidden || widget.tool != oldWidget.tool) {
+      _editor.clear();
+      _reset();
+    }
+    if (pageChanged || widget.strokes != oldWidget.strokes) {
       _reset();
       _project();
+      if (widget.tool == Tool.anchor) _editor.sync(_traces);
     }
   }
 
   @override
   void dispose() {
+    _editor.dispose();
     _ink.dispose();
     super.dispose();
   }
@@ -80,15 +88,24 @@ class _WritingSurfaceState extends State<WritingSurface> {
     if (_stylus(e)) {
       _guardPalm();
       if (widget.hidden) return;
+      final erasing = e.kind == PointerDeviceKind.invertedStylus ||
+          (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
+      if (widget.tool == Tool.anchor && erasing) return;
       // Lock the stroke to its starting page. Touch gestures span the whole spread.
       final width = widget.page.size.width;
       final right = widget.rightPage != null && e.localPosition.dx >= context.size!.width / 2;
       _origin = Offset(right ? context.size!.width - width : 0, 0);
-      if (!(Offset.zero & widget.page.size).contains(e.localPosition - _origin)) return;
+      if (!(Offset.zero & widget.page.size).contains(e.localPosition - _origin)) {
+        if (widget.tool == Tool.anchor) _editor.clear();
+        return;
+      }
       _ink.page = right ? widget.rightPage : widget.page;
       _pen = e.pointer;
-      _erase = widget.tool == Tool.eraser || e.kind == PointerDeviceKind.invertedStylus ||
-          (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
+      if (widget.tool == Tool.anchor) {
+        _editor.start(_ink.page!, e.localPosition - _origin);
+        return;
+      }
+      _erase = widget.tool == Tool.eraser || erasing;
       _sample(e);
     } else if (e.kind == PointerDeviceKind.touch &&
         _clock.elapsedMilliseconds >= _rejectUntil) {
@@ -98,6 +115,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
 
   void _sample(PointerEvent e) {
     final p = e.localPosition - _origin;
+    if (widget.tool == Tool.anchor) return _editor.move(p);
     if (!(Offset.zero & _ink.page!.size).contains(p)) return;
     if (_erase) {
       final previous = _ink.erased.length;
@@ -121,7 +139,10 @@ class _WritingSurfaceState extends State<WritingSurface> {
   void _up(PointerUpEvent e) {
     if (_pen == e.pointer) {
       _guardPalm();
-      if (_erase) {
+      if (widget.tool == Tool.anchor) {
+        final value = _editor.finish(e.localPosition - _origin, _traces[_ink.page]!, widget.strokes);
+        if (value != null) widget.onEdit(value);
+      } else if (_erase) {
         if (_ink.erased.isNotEmpty) {
           widget.onEdit(widget.strokes.where((s) => !_ink.erased.contains(s)).toList());
         }
@@ -140,10 +161,12 @@ class _WritingSurfaceState extends State<WritingSurface> {
         widget.onTurn(delta.dx < 0 ? 1 : -1);
       } else if (delta.distance < 12 && duration.inMilliseconds < 430) {
         final ratio = e.localPosition.dx / context.size!.width;
-        if (ratio < .24 || ratio > .76) {
-          widget.onTurn(ratio < .24 ? -1 : 1);
-        } else {
+        if (ratio < 1 / 3) {
+          widget.onTurn(-1);
+        } else if (ratio < 2 / 3) {
           widget.onFocus();
+        } else {
+          widget.onTurn(1);
         }
       }
     }
@@ -164,6 +187,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       onPointerMove: (e) { if (_pen == e.pointer) _sample(e); },
       onPointerUp: _up,
       onPointerCancel: (e) {
+        if (_pen == e.pointer && widget.tool == Tool.anchor) _editor.clear();
         if (_pen == e.pointer || _finger?.pointer == e.pointer) _reset();
       },
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -174,6 +198,9 @@ class _WritingSurfaceState extends State<WritingSurface> {
               alignment: Alignment.topLeft, fit: StackFit.expand, children: [
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page, _traces[page]))),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
+                if (widget.tool == Tool.anchor && !widget.hidden)
+                  RepaintBoundary(child: CustomPaint(painter: AnchorPainter(
+                      _editor, page, Theme.of(context).colorScheme.primary))),
               ],
             ))),
         ],
