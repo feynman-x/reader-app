@@ -9,11 +9,14 @@ import 'package:image_size_getter/image_size_getter.dart';
 import 'package:path/path.dart' as path;
 import 'package:xml/xml.dart';
 
+import 'epub_ink.dart';
+
 class Book {
   final String id, title, author;
   final Uint8List? cover;
   final List<Chapter> chapters;
-  Book(this.id, this.title, this.author, this.cover, this.chapters);
+  final String edition;
+  Book(this.id, this.title, this.author, this.cover, this.chapters, {this.edition = ''});
 }
 
 class Chapter {
@@ -44,12 +47,12 @@ String _resolve(String base, String href) {
 Iterable<XmlElement> _elements(XmlNode node, String name) =>
     node.descendantElements.where((e) => e.name.local == name);
 
-Book parseEpub(Uint8List bytes) {
+Book parseEpub(Uint8List bytes, {void Function(InkPacket)? onInk}) {
   final zip = ZipDecoder().decodeBytes(bytes);
   final files = <String, ArchiveFile>{};
   var total = 0;
   for (final file in zip.files) {
-    if (!file.isFile) continue;
+    if (!file.isFile || file.name == inkPath) continue;
     total += file.size;
     if (total > 256 * 1024 * 1024 || file.size > 48 * 1024 * 1024) {
       throw const FormatException('书籍解压后过大');
@@ -178,6 +181,9 @@ Book parseEpub(Uint8List bytes) {
   }
   if (chapters.isEmpty) throw const FormatException('没有可读取的 EPUB 正文');
   final title = metadata('title');
-  return Book(sha256.convert(bytes).toString(), title.isEmpty ? '未命名书籍' : title,
-      metadata('creator'), files[coverPath]?.content, chapters);
+  final packet = readPacket(zip);
+  if (packet != null) onInk?.call(packet);
+  return Book(packet?.sourceId ?? sha256.convert(bytes).toString(),
+      title.isEmpty ? '未命名书籍' : title, metadata('creator'), files[coverPath]?.content, chapters,
+      edition: editionOf(zip));
 }

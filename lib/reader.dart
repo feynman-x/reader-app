@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 
 import 'epub.dart';
 import 'ink.dart';
@@ -33,9 +35,25 @@ class _ReaderState extends State<Reader> {
   int _columns = 1;
   int get _end => math.min(_index + _columns, _layout!.pages.length);
   int _firstPage(int index) => index - index % _columns;
+  Timer? _inkTimer;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onPause: _flush);
+    _flush();
+  }
+
+  void _flush() {
+    _inkTimer?.cancel();
+    _save(reading.flushInk());
+  }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _flush();
     _layout?.dispose();
     super.dispose();
   }
@@ -66,6 +84,8 @@ class _ReaderState extends State<Reader> {
       hidden = false;
     });
     _save(reading.saveInk());
+    _inkTimer?.cancel();
+    _inkTimer = Timer(const Duration(seconds: 3), _flush);
     _savePosition();
   }
 
@@ -93,7 +113,23 @@ class _ReaderState extends State<Reader> {
     }
   }
 
+  Future<void> _export() async {
+    _inkTimer?.cancel();
+    final file = await reading.exportCopy();
+    if (!mounted) return;
+    final title = reading.book.title.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
+    final name = String.fromCharCodes(title.runes.take(54));
+    final saved = await FlutterFileDialog.saveFile(params: SaveFileDialogParams(
+      sourceFilePath: file.path, fileName: '$name（页间）.epub',
+      mimeTypesFilter: const ['application/epub+zip'],
+    ));
+    if (saved != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已导出 EPUB 副本')));
+    }
+  }
+
   void _openList(BuildContext context, bool annotations) {
+    var exporting = false;
     final notes = <(int, Stroke)>[];
     if (annotations) {
       for (var i = 0; i < reading.book.chapters.length; ++i) {
@@ -160,6 +196,29 @@ class _ReaderState extends State<Reader> {
                 );
               },
             )),
+          if (annotations)
+            Padding(padding: const EdgeInsets.fromLTRB(24, 12, 24, 18),
+              child: StatefulBuilder(builder: (buttonContext, update) => FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                icon: const Icon(Icons.ios_share_rounded, size: 20),
+                label: Text(exporting ? '正在准备副本…' :
+                    notes.isEmpty ? '导出 EPUB 副本' : '导出带批注的 EPUB'),
+                onPressed: exporting ? null : () async {
+                  update(() => exporting = true);
+                  try {
+                    await _export();
+                  } catch (error) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(
+                          error is FormatException ? error.message : '导出失败，请检查存储空间和保存位置')));
+                    }
+                  } finally {
+                    if (buttonContext.mounted && ModalRoute.of(buttonContext)?.isCurrent == true) {
+                      Navigator.pop(buttonContext);
+                    }
+                  }
+                },
+              ))),
         ]),
       )),
     );

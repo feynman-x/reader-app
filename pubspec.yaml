@@ -17,6 +17,7 @@ dependencies:
   path_provider: ^2.1.5
   xml: ^6.6.1
   image_size_getter: ^2.4.1
+  flutter_file_dialog: ^3.3.8
 
 dev_dependencies:
   flutter_test:
