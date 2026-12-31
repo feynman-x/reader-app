@@ -243,6 +243,15 @@ class _ReaderState extends State<Reader> {
               const Text('阅读设置', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
               const SizedBox(height: 18),
               Row(children: [
+                const Text('字体'), const SizedBox(width: 26),
+                for (final option in {true: '宋体', false: '黑体'}.entries)
+                  Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: ChoiceChip(showCheckmark: false, label: Center(child: Text(option.value)),
+                        selected: reading.serif == option.key, labelPadding: EdgeInsets.zero,
+                        onSelected: (_) => change(() => reading.serif = option.key)))),
+              ]),
+              const SizedBox(height: 10),
+              Row(children: [
                 const Text('字号'), const SizedBox(width: 18),
                 IconButton(tooltip: '缩小字号', icon: const Icon(Icons.remove),
                     onPressed: reading.font <= 15 ? null : () => change(() => reading.font--)),
@@ -349,11 +358,12 @@ class _ReaderState extends State<Reader> {
     _columns = spread ? 2 : 1;
     final pageWidth = spread ? (size.width - 12) / 2 : size.width;
     final pageSize = Size(pageWidth, size.height);
-    final key = (pageSize, spread, reading.font, reading.spacing, foreground, reading.chapter);
+    final key = (pageSize, spread, reading.serif, reading.font, reading.spacing, foreground, reading.chapter);
     if (key != _layoutKey) {
       _layoutKey = key;
       _layout?.dispose();
-      _layout = ChapterLayout(chapter, pageSize, reading.font, reading.spacing, foreground, spread: spread);
+      _layout = ChapterLayout(chapter, pageSize, reading.font, reading.spacing, foreground,
+          spread: spread, serif: reading.serif);
     }
     final pages = _layout!.pages;
     if (_lastPage) {
@@ -375,6 +385,7 @@ class _ReaderState extends State<Reader> {
             color: muted.withValues(alpha: .2))),
       WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
           strokes: strokes, tool: brush.tool, hidden: hidden, night: night,
+          barsVisible: !focus, highlightColor: highlights[brush.marker],
           color: brush.color, width: brush.width, onEdit: _edit,
           onFocus: () => setState(() => focus = !focus), onTurn: _turn),
       if (!focus)

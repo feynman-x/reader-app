@@ -158,6 +158,47 @@ void main() {
     expect(projected.pressure, .55);
   });
 
+  test('whole notes preview the largest overlap and merge at the destination anchor', () {
+    final page = layout(const Size(1200, 540)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    Stroke note(int glyph, int group, double shift) => Stroke(
+        (block: 2, offset: glyph), null, Colors.green, 3, false,
+        [sample(Offset(shift, 0)), sample(Offset(shift + 1, 1))], group: group);
+    final strokes = [note(3, 1, 0), note(3, 1, 1), note(12, 2, 0),
+        note(12, 2, 1), note(12, 3, 1.6)];
+    final traces = visibleInk(strokes, page);
+    final editor = AnchorEditor();
+    addTearDown(editor.dispose);
+    final start = line.glyphBox(3).center;
+    final end = line.glyphBox(12).center;
+    editor.selectGroup(page, traces, strokes.first);
+    editor.start(page, start);
+    editor.move(end, traces);
+    expect(editor.mergeTarget.value, strokes[2]);
+    editor.move(start.translate(60, 0), traces);
+    expect(editor.mergeTarget.value, isNull);
+    final merged = editor.finish(end, traces, strokes)!;
+    expect(editor.mergeTarget.value, isNull);
+    expect(merged.take(4).every((s) => s.groupKey == strokes[2].groupKey), isTrue);
+    expect(merged.last, same(strokes.last));
+    final restored = visibleInk([for (final s in merged) Stroke.fromJson(jsonDecode(jsonEncode(s)))], page);
+    for (final (i, trace) in restored.indexed) {
+      final expected = traces[i].bounds.center + (i < 2 ? end - start : Offset.zero);
+      expect((trace.bounds.center - expected).distance, lessThan(.01));
+    }
+
+    editor.selectGroup(page, traces, strokes.first);
+    final second = traces[1].bounds.center;
+    editor.start(page, second);
+    editor.finish(second, traces, strokes);
+    editor.start(page, start);
+    editor.move(end, traces);
+    expect(editor.mergeTarget.value, isNull);
+    final partial = editor.finish(end, traces, strokes)!;
+    expect(partial.first.groupKey, strokes.first.groupKey);
+    expect(partial[2], same(strokes[2]));
+  });
+
   test('moving a note keeps it on the page and its new offset survives export and reflow', () async {
     final dir = await Directory.systemTemp.createTemp('yejian-move-');
     addTearDown(() => dir.delete(recursive: true));
@@ -272,6 +313,8 @@ void main() {
     final library = Library(dir);
     final reading = await library.read(id: Library.sampleId);
     expect(reading.landscapeSpread, isTrue);
+    expect(reading.serif, isTrue);
+    reading.serif = false;
     reading.landscapeSpread = false;
     reading.chapter = 1;
     reading.anchor = (block: 2, offset: 3);
@@ -285,6 +328,7 @@ void main() {
     await Future.wait(writes);
     final restored = await library.read(id: await library.lastBook());
     expect(restored.chapter, 1);
+    expect(restored.serif, isFalse);
     expect(restored.landscapeSpread, isFalse);
     expect(restored.anchor, reading.anchor);
     expect(restored.notes[1], hasLength(3));
@@ -301,6 +345,23 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Reader(reading)));
     return reading;
   }
+
+  testWidgets('switching fonts rebuilds the page at the same anchor', (tester) async {
+    final reading = await openSpread(tester);
+    String? family() => tester.widget<WritingSurface>(find.byType(WritingSurface))
+        .page.lines.first.fontFamily;
+    final anchor = reading.anchor;
+    expect(family(), 'NotoSerifSC');
+    await tester.tap(find.byTooltip('阅读设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('黑体'));
+    await tester.pumpAndSettle();
+    expect(family(), isNull);
+    expect(reading.anchor, anchor);
+    await tester.tap(find.text('宋体'));
+    await tester.pumpAndSettle();
+    expect(family(), 'NotoSerifSC');
+  });
 
   testWidgets('finger taps use thirds of the full reading area in both orientations', (tester) async {
     final reading = await openSpread(tester);
@@ -764,6 +825,76 @@ void main() {
     expect(after[1], same(before[1]));
     expect(after.last.groupKey, after.first.groupKey);
     expect(after, hasLength(3));
+  });
+
+  testWidgets('touch selection copies across pages and commits a single undoable edit', (tester) async {
+    final reading = await openSpread(tester);
+    final surface = tester.widget<WritingSurface>(find.byType(WritingSurface));
+    final origin = tester.getTopLeft(find.byType(WritingSurface));
+    final left = surface.page.lines.last, right = surface.rightPage!.lines.first;
+    final start = origin + left.glyphBox(2).center;
+    final end = origin + right.glyphBox(3).center + const Offset(606, 0);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    Future<void> select() async {
+      final touch = await tester.startGesture(start);
+      await tester.pump(const Duration(milliseconds: 600));
+      await touch.moveTo(end);
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(find.text('高亮'), findsOneWidget);
+    }
+
+    await select();
+    await tester.tap(find.text('复制'));
+    await tester.pumpAndSettle();
+    expect(copied, '${left.text.substring(2)}\n${right.text.substring(2, 4)}');
+    expect(reading.notes, isEmpty);
+    await select();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(reading.notes, isEmpty);
+    await select();
+    await tester.tap(find.text('高亮'));
+    await tester.pumpAndSettle();
+    final marks = reading.notes[0]!;
+    expect(marks, hasLength(2));
+    expect(marks.first.anchor, (block: left.block, offset: 2));
+    expect(marks.last.rangeEnd, 4);
+    expect(marks.every((s) => s.textHighlight), isTrue);
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pumpAndSettle();
+    expect(reading.notes[0], isEmpty);
+  });
+
+  testWidgets('selection handles extend a highlight that reflows after reload', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<WritingSurface>(find.byType(WritingSurface)).page;
+    final origin = tester.getTopLeft(find.byType(WritingSurface));
+    final line = page.lines[3];
+    final box = line.glyphBox(3).shift(origin);
+    await tester.longPressAt(box.center);
+    await tester.pumpAndSettle();
+    final handle = Offset(box.left, box.center.dy - line.unit * .59 - 7);
+    await tester.dragFrom(handle, line.glyphBox(2).center - line.glyphBox(3).center);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高亮'));
+    await tester.pumpAndSettle();
+    final mark = Stroke.fromJson(jsonDecode(jsonEncode(reading.notes[0]!.single)));
+    expect(mark.anchor.offset, 2);
+    expect(mark.rangeEnd, 4);
+    final resized = ChapterLayout(reading.book.chapters.first, const Size(120, 760),
+        32, 1.9, Colors.black, serif: false);
+    addTearDown(resized.dispose);
+    final traces = resized.pages.expand(mark.project);
+    expect(traces, isNotEmpty);
+    expect(traces.every((t) => t.highlightHeight == 32 * 1.18), isTrue);
   });
 
   testWidgets('touch turns pages, only the stylus draws, palm and cancel do not commit',

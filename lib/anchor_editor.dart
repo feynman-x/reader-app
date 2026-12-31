@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'ink.dart';
 import 'layout.dart';
 
+typedef _Group = ({List<Trace> traces, Rect bounds, _Target target});
+
 typedef _Target = ({BookLine line, int glyph});
 
 class AnchorEditor extends ChangeNotifier {
@@ -17,7 +19,13 @@ class AnchorEditor extends ChangeNotifier {
   // Only repaint the original ink when the drag starts or ends.
   final moving = ValueNotifier<Set<Trace>>(const {});
 
+  final mergeTarget = ValueNotifier<Stroke?>(null);
+  final _candidates = <_Group>[];
+  _Group? _merge;
+
   static Rect _box(_Target target) => target.line.glyphBox(target.glyph);
+  static Rect _boundsOf(Iterable<Trace> traces) =>
+      traces.map((t) => t.bounds.inflate(t.stroke.width / 2)).reduce((a, b) => a.expandToInclude(b));
   Rect get _bounds => _selected.map((t) => t.bounds).reduce((a, b) => a.expandToInclude(b));
   Rect get _frame {
     final box = _bounds;
@@ -26,11 +34,19 @@ class AnchorEditor extends ChangeNotifier {
 
   @override
   void dispose() {
+    mergeTarget.dispose();
     moving.dispose();
     super.dispose();
   }
 
+  void _endMerge() {
+    _candidates.clear();
+    _merge = null;
+    mergeTarget.value = null;
+  }
+
   void clear() {
+    _endMerge();
     moving.value = const {};
     _shift = Offset.zero;
     _page = null;
@@ -57,7 +73,45 @@ class AnchorEditor extends ChangeNotifier {
     return (line: line, glyph: glyph);
   }
 
-  void move(Offset point) {
+  void _prepareMerge(List<Trace> traces) {
+    final key = _selected.first.stroke.groupKey;
+    if (_selected.any((t) => t.stroke.groupKey != key)) return;
+    final groups = <(Anchor, int, int?), List<Trace>>{};
+    for (final trace in traces) {
+      final stroke = trace.stroke;
+      if (stroke.marker || stroke.rangeEnd != null) continue;
+      if (stroke.groupKey == key) {
+        if (!_selected.contains(trace)) return;
+        continue;
+      }
+      (groups[stroke.groupKey] ??= []).add(trace);
+    }
+    for (final group in groups.values) {
+      final anchor = group.first.stroke.anchor;
+      final line = _page!.lines.where((l) => l.contains(anchor)).firstOrNull;
+      if (line?.paragraph == null) continue;
+      final bounds = _boundsOf(group);
+      _candidates.add((traces: group, bounds: bounds, target: (line: line!, glyph: anchor.offset)));
+    }
+  }
+
+  void _previewMerge() {
+    final box = _boundsOf(_selected).shift(_shift);
+    var best = 0.0;
+    _merge = null;
+    for (final group in _candidates) {
+      final overlap = box.intersect(group.bounds);
+      if (overlap.isEmpty) continue;
+      final area = overlap.width * overlap.height;
+      if (area > best) {
+        best = area;
+        _merge = group;
+      }
+    }
+    mergeTarget.value = _merge?.traces.first.stroke;
+  }
+
+  void move(Offset point, [List<Trace> traces = const []]) {
     if (_target == null || _start == null) return;
     final delta = point - _start!;
     if (!_dragging && moving.value.isEmpty) {
@@ -65,6 +119,7 @@ class AnchorEditor extends ChangeNotifier {
       final glyph = _box(_target!);
       final distance = (glyph.bottomCenter - _start!).distance;
       if (distance > 7 && _frame.contains(_start!)) {
+        _prepareMerge(traces);
         moving.value = _selected;
       } else if (distance <= 14 || glyph.inflate(5).contains(_start!)) {
         _dragging = true;
@@ -78,6 +133,7 @@ class AnchorEditor extends ChangeNotifier {
       final size = _page!.size;
       _shift = Offset(delta.dx.clamp(math.min(0.0, -box.left), math.max(0.0, size.width - box.right)),
           delta.dy.clamp(math.min(0.0, -box.top), math.max(0.0, size.height - box.bottom)));
+      if (_candidates.isNotEmpty) _previewMerge();
       notifyListeners();
       return;
     }
@@ -123,16 +179,33 @@ class AnchorEditor extends ChangeNotifier {
 
   List<Stroke>? finish(Offset point, List<Trace> traces, List<Stroke> strokes) {
     if (_start == null) return null;
-    move(point);
+    move(point, traces);
     final start = _start!;
     _start = null;
     if (moving.value.isNotEmpty) {
       final delta = _shift;
+      final merge = _merge;
+      _endMerge();
       moving.value = const {};
       _shift = Offset.zero;
       if (delta == Offset.zero) {
         notifyListeners();
         return null;
+      }
+      if (merge != null) {
+        final source = _selected.toSet();
+        _selected.addAll(merge.traces);
+        final box = _boundsOf(source).shift(delta).expandToInclude(merge.bounds);
+        final margin = box.right <= _page!.margin ? -1 : box.left >= _page!.rightEdge ? 1 : 0;
+        final id = merge.traces.first.stroke.group ?? DateTime.now().microsecondsSinceEpoch;
+        _target = merge.target;
+        return _replace(strokes, (trace) {
+          final moved = source.contains(trace) ? Trace(trace.stroke, [
+            for (final s in trace.samples) (point: s.point + delta, pressure: s.pressure),
+          ]) : trace;
+          return Trace(moved.reanchor(_page!, merge.target.line, merge.target.glyph, margin, id),
+              moved.samples);
+        });
       }
       final box = _bounds.shift(delta);
       final margin = box.right <= _page!.margin ? -1 : box.left >= _page!.rightEdge ? 1 : 0;
@@ -238,15 +311,17 @@ class AnchorPainter extends CustomPainter {
   final BookPage page;
   final Color accent;
   final double? reveal;
-  AnchorPainter(this.editor, this.page, this.accent, {this.reveal}) : super(repaint: editor);
+  final double fusion;
+  AnchorPainter(this.editor, this.page, this.accent, {this.reveal, this.fusion = 0}) : super(repaint: editor);
 
   @override
   void paint(Canvas canvas, Size size) {
     if (editor._page != page || editor._selected.isEmpty) return;
-    final target = editor._preview ?? editor._target!;
+    final merge = editor._merge;
+    final target = merge?.target ?? editor._preview ?? editor._target!;
     final glyph = AnchorEditor._box(target);
     final handle = glyph.bottomCenter;
-    final box = editor._frame.shift(editor._shift);
+    var box = editor._frame.shift(editor._shift);
     final pen = Paint()..color = accent..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
     if (reveal == null) {
@@ -263,6 +338,18 @@ class AnchorPainter extends CustomPainter {
       }
       canvas.restore();
     }
+    if (merge != null) {
+      final other = merge.bounds.inflate(5);
+      final combined = box.expandToInclude(other);
+      box = Rect.lerp(box, combined, fusion)!;
+      final incoming = Rect.lerp(other, combined, fusion)!;
+      final radius = Radius.circular(5 + 8 * math.sin(math.pi * fusion));
+      final shape = Path.combine(PathOperation.union,
+          Path()..addRRect(RRect.fromRectAndRadius(box, radius)),
+          Path()..addRRect(RRect.fromRectAndRadius(incoming, radius)));
+      canvas.drawPath(shape, Paint()..color = accent.withValues(alpha: .12 + .1 * (1 - fusion)));
+      canvas.drawPath(shape, pen..strokeWidth = 2);
+    }
     final frame = RRect.fromRectAndRadius(box, const Radius.circular(5));
     final t = reveal ?? 1.0;
     final outline = const Interval(0, .28, curve: Curves.easeInOut).transform(t);
@@ -271,7 +358,7 @@ class AnchorPainter extends CustomPainter {
       canvas.drawPath(contour.extractPath(0, contour.length * outline), pen..strokeWidth = 1.8);
       return;
     }
-    canvas.drawRRect(frame, pen..strokeWidth = reveal == null ? 1.2 : 1.8);
+    if (merge == null) canvas.drawRRect(frame, pen..strokeWidth = reveal == null ? 1.2 : 1.8);
     var near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
     final gap = (near - handle).distance;
     if (reveal != null && gap < 8) near = handle.dx < box.center.dx ? box.centerLeft : box.centerRight;
@@ -296,13 +383,14 @@ class AnchorPainter extends CustomPainter {
     canvas.drawCircle(handle, 3, Paint()..color = Colors.white);
     // A short connector can disappear between the handwriting and the glyph.
     final magnify = glyph.overlaps(box) || (reveal != null && gap < 28);
+    if (merge != null) return;
     if (editor._dragging ? editor._preview == null : !magnify) return;
 
     final text = target.line.glyphText(target.glyph);
     final font = reveal == null ? 23.0 : math.max(26.0, target.line.unit * 1.25);
     final label = TextPainter(
       text: TextSpan(text: text.trim().isEmpty ? '空格' : text, style: TextStyle(
-        fontFamily: 'NotoSerifSC', fontSize: font, height: 1.2,
+        fontFamily: target.line.fontFamily, fontSize: font, height: 1.2,
         color: accent.computeLuminance() > .45 ? Colors.black : Colors.white)),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -322,5 +410,5 @@ class AnchorPainter extends CustomPainter {
   @override
   bool shouldRepaint(AnchorPainter oldDelegate) =>
       oldDelegate.page != page || oldDelegate.editor != editor || oldDelegate.accent != accent ||
-      oldDelegate.reveal != reveal;
+      oldDelegate.reveal != reveal || oldDelegate.fusion != fusion;
 }

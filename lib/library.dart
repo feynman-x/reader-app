@@ -24,11 +24,12 @@ class Reading {
   final Map<int, List<Stroke>> notes = {};
   int chapter, paper;
   double font, spacing;
-  bool landscapeSpread;
+  bool serif, landscapeSpread;
   Anchor anchor;
   Reading(this.book, this.directory, Map state)
       : chapter = state['chapter'] ?? 0, paper = state['paper'] ?? 0,
         font = state['font'] ?? 21.0, spacing = state['spacing'] ?? 1.9,
+        serif = state['serif'] ?? true,
         landscapeSpread = state['landscapeSpread'] ?? true,
         anchor = (block: state['block'] ?? 0, offset: state['offset'] ?? 0);
 
@@ -41,7 +42,7 @@ class Reading {
 
   Future<void> savePosition() => _write('${directory.path}/position.json', {
     'chapter': chapter, 'block': anchor.block, 'offset': anchor.offset,
-    'font': font, 'spacing': spacing, 'paper': paper,
+    'font': font, 'serif': serif, 'spacing': spacing, 'paper': paper,
     'landscapeSpread': landscapeSpread,
     'progress': progress, 'section': book.chapters[chapter].title,
   });

@@ -23,11 +23,11 @@ class Stroke {
   (Anchor, int, int?) get groupKey => (anchor, margin, group);
   final Color color;
   final double width;
-  final bool marker;
+  final bool marker, textHighlight;
   final List<Sample> points;
 
   Stroke(this.anchor, this.rangeEnd, this.color, this.width, this.marker, this.points,
-      {this.margin = 0, this.group});
+      {this.margin = 0, this.group, this.textHighlight = false});
 
   static Offset _origin(BookPage page, Rect glyph, int margin, bool range) {
     if (margin < 0) return Offset(page.margin, glyph.center.dy);
@@ -127,13 +127,14 @@ class Stroke {
       yield Trace(this, [
         for (final s in points)
           (point: origin.translate(s.point.dx * span, s.point.dy * line.unit), pressure: s.pressure),
-      ]);
+      ], highlightHeight: textHighlight ? line.unit * 1.18 : null);
     }
   }
 
   Map<String, dynamic> toJson() => {
     'block': anchor.block, 'offset': anchor.offset, 'end': rangeEnd,
     'margin': margin,
+    if (textHighlight) 'textHighlight': true,
     if (group != null) 'group': group,
     'color': color.toARGB32(), 'width': width, 'marker': marker,
     'points': [for (final s in points) [s.point.dx, s.point.dy, s.pressure]],
@@ -143,6 +144,7 @@ class Stroke {
     (block: json['block'] as int, offset: json['offset'] as int),
     json['end'], Color(json['color']), json['width'], json['marker'],
     [for (final s in json['points']) (point: Offset(s[0], s[1]), pressure: s[2] as double)],
+    textHighlight: json['textHighlight'] == true,
     margin: json['margin'] ?? 0, group: json['group'],
   );
 }
@@ -151,7 +153,8 @@ class Trace {
   final Stroke stroke;
   final List<Sample> samples;
   late Rect bounds = boundsOf(samples);
-  Trace(this.stroke, this.samples);
+  final double? highlightHeight;
+  Trace(this.stroke, this.samples, {this.highlightHeight});
 
   // Rebase the displayed points, including any page-edge corrections, in the new glyph's units.
   Stroke reanchor(BookPage page, BookLine line, int glyph, int margin, int group) =>
@@ -165,12 +168,12 @@ class Trace {
   }
 
   bool hit(Offset point) {
-    final radius = 9 + stroke.width / 2;
+    final radius = 9 + (highlightHeight ?? stroke.width) / 2;
     return distanceTo(point, stopWithin: radius) < radius;
   }
 
   double distanceTo(Offset point, {double stopWithin = 0}) {
-    final radius = 9 + stroke.width / 2;
+    final radius = 9 + (highlightHeight ?? stroke.width) / 2;
     if (!bounds.inflate(radius).contains(point)) return double.infinity;
     var distance = double.infinity;
     var a = samples.first.point;

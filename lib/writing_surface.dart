@@ -3,17 +3,19 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'anchor_editor.dart';
 import 'ink.dart';
 import 'layout.dart';
+import 'text_selection.dart';
 
 class WritingSurface extends StatefulWidget {
   const WritingSurface({
     super.key, required this.page, this.rightPage, required this.strokes, required this.tool,
     required this.color, required this.width, required this.onEdit,
     required this.onTurn, required this.onFocus, required this.hidden,
-    required this.night,
+    required this.night, this.barsVisible = false, this.highlightColor = const Color(0xfff3c431),
   });
 
   final BookPage page;
@@ -22,7 +24,8 @@ class WritingSurface extends StatefulWidget {
   final Tool tool;
   final Color color;
   final double width;
-  final bool hidden, night;
+  final bool hidden, night, barsVisible;
+  final Color highlightColor;
   final ValueChanged<List<Stroke>> onEdit;
   final ValueChanged<int> onTurn;
   final VoidCallback onFocus;
@@ -39,6 +42,8 @@ class _WritingSurfaceState extends State<WritingSurface> {
   Offset _origin = Offset.zero;
   int? _pen;
   PointerDownEvent? _finger;
+  Timer? _hold;
+  PageSelection? _selection;
   int _rejectUntil = 0;
   bool _erase = false;
   Timer? _pause;
@@ -120,6 +125,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   @override
   void dispose() {
     _pause?.cancel();
+    _hold?.cancel();
     _editor.dispose();
     _ink.dispose();
     super.dispose();
@@ -129,6 +135,8 @@ class _WritingSurfaceState extends State<WritingSurface> {
       e.kind == PointerDeviceKind.invertedStylus;
 
   void _guardPalm() {
+    _hold?.cancel();
+    if (_finger != null && _selection != null) _dismiss();
     _finger = null;
     _rejectUntil = _clock.elapsedMilliseconds + 240;
   }
@@ -137,6 +145,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
     if (_pen != null) return;
     if (_stylus(e)) {
       _guardPalm();
+      if (_selection != null) _dismiss();
       if (widget.hidden) return;
       final erasing = e.kind == PointerDeviceKind.invertedStylus ||
           (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
@@ -166,13 +175,37 @@ class _WritingSurfaceState extends State<WritingSurface> {
       _sample(e);
     } else if (e.kind == PointerDeviceKind.touch &&
         _clock.elapsedMilliseconds >= _rejectUntil) {
+      _hold?.cancel();
       _finger = _finger == null ? e : null;
+      if (_finger == null) {
+        if (_selection != null) _dismiss();
+        return;
+      }
+      final selection = _selection;
+      if (selection != null) {
+        if (!selection.grab(e.localPosition)) {
+          _finger = null;
+          _dismiss();
+        } else {
+          setState(() {});
+        }
+        return;
+      }
+      _hold = Timer(kLongPressTimeout, () => _selectText(e.localPosition));
     }
+  }
+
+  void _selectText(Offset point) {
+    final value = PageSelection.start(widget.page, widget.rightPage, context.size!.width, point);
+    if (value == null) return;
+    _endNote();
+    _editor.clear();
+    setState(() => _selection = value);
   }
 
   void _sample(PointerEvent e) {
     final p = e.localPosition - _origin;
-    if (widget.tool == Tool.anchor) return _editor.move(p);
+    if (widget.tool == Tool.anchor) return _editor.move(p, _traces[_ink.page]!);
     if (!(Offset.zero & _ink.page!.size).contains(p)) return;
     if (_erase) {
       final previous = _ink.erased.length;
@@ -211,6 +244,11 @@ class _WritingSurfaceState extends State<WritingSurface> {
     } else if (e.pointer == _finger?.pointer) {
       final delta = e.localPosition - _finger!.localPosition;
       final duration = e.timeStamp - _finger!.timeStamp;
+      _hold?.cancel();
+      if (_selection != null) {
+        setState(() => _finger = null);
+        return;
+      }
       _finger = null;
       if (delta.dx.abs() > 42 && delta.dx.abs() > delta.dy.abs() * 1.25) {
         widget.onTurn(delta.dx < 0 ? 1 : -1);
@@ -228,23 +266,35 @@ class _WritingSurfaceState extends State<WritingSurface> {
   }
 
   void _reset() {
+    _hold?.cancel();
+    _selection = null;
     _pen = null;
     _finger = null;
     _ink.clear();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _surface() {
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerHover: (e) { if (_stylus(e)) _guardPalm(); },
       onPointerDown: _down,
-      onPointerMove: (e) { if (_pen == e.pointer) _sample(e); },
+      onPointerMove: (e) {
+        if (_pen == e.pointer) _sample(e);
+        if (_finger?.pointer != e.pointer) return;
+        if (_selection != null) {
+          setState(() => _selection!.move(e.localPosition));
+        } else if ((e.localPosition - _finger!.localPosition).distance > kTouchSlop) {
+          _hold?.cancel();
+        }
+      },
       onPointerUp: _up,
       onPointerCancel: (e) {
         if (_pen == e.pointer) _endNote();
         if (_pen == e.pointer && widget.tool == Tool.anchor) _editor.clear();
-        if (_pen == e.pointer || _finger?.pointer == e.pointer) _reset();
+        if (_pen == e.pointer || _finger?.pointer == e.pointer) {
+          if (_selection != null) _dismiss();
+          _reset();
+        }
       },
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
         textDirection: TextDirection.ltr,
@@ -258,13 +308,69 @@ class _WritingSurfaceState extends State<WritingSurface> {
                 if (_hintPage == page)
                   RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
                 if (widget.tool == Tool.anchor && !widget.hidden)
-                  RepaintBoundary(child: CustomPaint(painter: AnchorPainter(
-                      _editor, page, Theme.of(context).colorScheme.primary))),
+                  RepaintBoundary(child: ValueListenableBuilder(
+                    valueListenable: _editor.mergeTarget,
+                    builder: (context, target, _) => TweenAnimationBuilder<double>(
+                      key: ObjectKey(target),
+                      duration: target == null || MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero : const Duration(milliseconds: 220),
+                      tween: Tween(begin: 0, end: target == null ? 0 : 1),
+                      curve: Curves.easeOutCubic,
+                      builder: (_, t, _) => CustomPaint(painter: AnchorPainter(
+                          _editor, page, Theme.of(context).colorScheme.primary, fusion: t)),
+                    ),
+                  )),
               ],
             ))),
         ],
       ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
+      _surface(),
+      if (_selection case final selection?) ...[
+        for (final box in selection.boxes)
+          Positioned.fromRect(rect: box, child: const IgnorePointer(
+              child: ColoredBox(color: Color(0x554598ef)))),
+        for (final handle in [selection.startHandle, selection.endHandle])
+          Positioned(left: handle.dx - 8, top: handle.dy - 8, child: IgnorePointer(
+            child: DecoratedBox(decoration: BoxDecoration(shape: BoxShape.circle,
+              color: Theme.of(context).colorScheme.primary), child: const SizedBox.square(dimension: 16)),
+          )),
+        if (_finger == null)
+          LayoutBuilder(builder: (_, constraints) => _menu(selection, constraints.biggest)),
+      ],
+    ]);
+  }
+
+  void _dismiss() => setState(() => _selection = null);
+
+  Widget _menu(PageSelection selection, Size size) {
+    final start = selection.startHandle, end = selection.endHandle;
+    final top = widget.barsVisible ? 72.0 : 4.0;
+    final bottom = size.height - (widget.barsVisible ? 166.0 : 52.0);
+    final y = start.dy - 64 >= top ? start.dy - 64 : end.dy + 16;
+    final x = ((start.dx + end.dx) / 2 - 96).clamp(0.0, math.max(0.0, size.width - 192)).toDouble();
+    return Stack(children: [
+      Positioned(left: x, top: y.clamp(top, math.max(top, bottom)), child: Material(
+        elevation: 5, borderRadius: BorderRadius.circular(16),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          TextButton(onPressed: () {
+            final marks = selection.highlights(widget.highlightColor);
+            _dismiss();
+            widget.onEdit([...widget.strokes, ...marks]);
+          }, child: const Text('高亮')),
+          TextButton(onPressed: () {
+            Clipboard.setData(ClipboardData(text: selection.text));
+            _dismiss();
+          }, child: const Text('复制')),
+          TextButton(onPressed: _dismiss, child: const Text('取消')),
+        ]),
+      )),
+    ]);
   }
 }
 
@@ -337,7 +443,14 @@ class _InkPainter extends CustomPainter {
       for (final trace in traces!) {
         final stroke = trace.stroke;
         if (!ink.erased.contains(stroke) && editor?.moving.value.contains(trace) != true) {
-          draw(trace.samples, stroke.color, stroke.width, stroke.marker);
+          if (trace.highlightHeight case final height?) {
+            final rect = Rect.fromCenter(center: trace.bounds.center,
+                width: trace.bounds.width, height: height);
+            canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+                Paint()..color = stroke.color.withValues(alpha: .4));
+          } else {
+            draw(trace.samples, stroke.color, stroke.width, stroke.marker);
+          }
         }
       }
       return;

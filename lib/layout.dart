@@ -15,9 +15,10 @@ class BookLine {
   final Offset origin;
   final ui.Paragraph? paragraph;
   final String text;
+  final String? fontFamily;
 
   BookLine(this.block, this.start, this.end, this.box, this.unit,
-      this.origin, this.paragraph, [this.text = '']);
+      this.origin, this.paragraph, [this.text = '', this.fontFamily]);
 
   bool contains(Anchor anchor) =>
       block == anchor.block && start <= anchor.offset && anchor.offset < end;
@@ -80,7 +81,7 @@ class ChapterLayout {
   }
 
   ChapterLayout(Chapter chapter, Size size, double font, double spacing, Color color,
-      {bool spread = false}) {
+      {bool spread = false, bool serif = true}) {
     final width = math.min(840.0, size.width * (spread || size.width < 600 ? .87 : .81));
     final left = (size.width - width) / 2;
     final padding = math.min(20.0, size.height * .04);
@@ -111,8 +112,9 @@ class ChapterLayout {
       final heading = block.heading;
       final em = heading ? font * 1.58 : font;
       final text = block.printed;
+      final family = serif ? 'NotoSerifSC' : null;
       final builder = ui.ParagraphBuilder(ui.ParagraphStyle(
-        fontFamily: 'NotoSerifSC', fontSize: em,
+        fontFamily: family, fontSize: em,
         textAlign: heading ? TextAlign.center : TextAlign.justify,
         height: heading ? 1.55 : spacing, locale: const Locale('zh', 'CN'),
       ))
@@ -132,7 +134,7 @@ class ChapterLayout {
         final range = paragraph.getLineBoundary(TextPosition(offset: start));
         final end = line.lineNumber == metrics.length - 1 ? text.length : range.end;
         final rect = Rect.fromLTWH(left + line.left, y, line.width, line.height);
-        pages.last.lines.add(BookLine(i, start, end, rect, em, origin, paragraph, text));
+        pages.last.lines.add(BookLine(i, start, end, rect, em, origin, paragraph, text, family));
         start = end;
         top += line.height;
         y += line.height;
