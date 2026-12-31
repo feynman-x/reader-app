@@ -26,11 +26,13 @@ class Reading {
   double font, spacing;
   bool serif, landscapeSpread;
   Anchor anchor;
+  Offset barPosition;
   Reading(this.book, this.directory, Map state)
       : chapter = state['chapter'] ?? 0, paper = state['paper'] ?? 0,
         font = state['font'] ?? 21.0, spacing = state['spacing'] ?? 1.9,
         serif = state['serif'] ?? true,
         landscapeSpread = state['landscapeSpread'] ?? true,
+        barPosition = Offset(state['barX'] ?? .5, state['barY'] ?? 1.0),
         anchor = (block: state['block'] ?? 0, offset: state['offset'] ?? 0);
 
   double get progress {
@@ -44,6 +46,7 @@ class Reading {
     'chapter': chapter, 'block': anchor.block, 'offset': anchor.offset,
     'font': font, 'serif': serif, 'spacing': spacing, 'paper': paper,
     'landscapeSpread': landscapeSpread,
+    'barX': barPosition.dx, 'barY': barPosition.dy,
     'progress': progress, 'section': book.chapters[chapter].title,
   });
 

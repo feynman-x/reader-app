@@ -356,6 +356,8 @@ void main() {
     final reading = await library.read(id: Library.sampleId);
     expect(reading.landscapeSpread, isTrue);
     expect(reading.serif, isTrue);
+    expect(reading.barPosition, const Offset(.5, 1));
+    reading.barPosition = const Offset(.42, .27);
     reading.serif = false;
     reading.landscapeSpread = false;
     reading.chapter = 1;
@@ -371,6 +373,7 @@ void main() {
     final restored = await library.read(id: await library.lastBook());
     expect(restored.chapter, 1);
     expect(restored.serif, isFalse);
+    expect(restored.barPosition, reading.barPosition);
     expect(restored.landscapeSpread, isFalse);
     expect(restored.anchor, reading.anchor);
     expect(restored.notes[1], hasLength(3));
@@ -426,6 +429,91 @@ void main() {
       expect(reading.anchor, beginning);
       expect(find.byTooltip('阅读设置'), findsOneWidget);
     }
+  });
+
+  testWidgets('idle toolbar folds after three minutes, moves and restores the active brush', (tester) async {
+    final reading = await openSpread(tester);
+    final grip = find.byTooltip('拖动工具栏');
+    final bubble = find.byTooltip('展开手写工具栏');
+    final surface = find.byType(WritingSurface);
+    final page = tester.widget<WritingSurface>(surface).page;
+    final initial = tester.getCenter(grip);
+    const shift = Offset(112, -246);
+    await tester.drag(grip, shift);
+    await tester.pumpAndSettle();
+    expect((tester.getCenter(grip) - initial - shift).distance, lessThan(.1));
+    expect(reading.notes, isEmpty);
+    await tester.pump(const Duration(minutes: 2));
+    await tester.tap(find.byTooltip('荧光笔'));
+    await tester.pumpAndSettle();
+    final brush = tester.widget<WritingSurface>(surface);
+    expect(brush.tool, Tool.marker);
+    await tester.pump(const Duration(seconds: 178));
+    expect(grip, findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bubble), const Size.square(48));
+    final before = tester.getCenter(bubble);
+    final drag = await tester.startGesture(before, kind: PointerDeviceKind.stylus);
+    await tester.pump(const Duration(milliseconds: 800));
+    await drag.moveBy(const Offset(-180, 60));
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect((tester.getCenter(bubble) - before - const Offset(-180, 60)).distance, lessThan(.1));
+    await tester.tap(bubble);
+    await tester.pumpAndSettle();
+    expect(grip, findsOneWidget);
+    final after = tester.widget<WritingSurface>(surface);
+    expect(after.tool, brush.tool);
+    expect(after.color, brush.color);
+    expect(after.width, brush.width);
+    expect(after.page, same(page));
+    expect(reading.notes, isEmpty);
+    expect(reading.anchor, beginning);
+  });
+
+  testWidgets('narrow toolbar follows the pointer and stays inside after rotation', (tester) async {
+    final reading = await openSpread(tester);
+    tester.view.physicalSize = const Size(390, 820);
+    await tester.pumpAndSettle();
+    final grip = find.byTooltip('拖动工具栏');
+    final before = tester.getCenter(grip);
+    await tester.drag(grip, const Offset(0, -220));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(grip).dy, closeTo(before.dy - 220, .1));
+    await tester.drag(grip, const Offset(-1000, -1000));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(820, 390);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(grip).top, greaterThanOrEqualTo(76));
+    expect(tester.getRect(grip).left, greaterThanOrEqualTo(10));
+    expect(tester.getRect(find.byTooltip('重做')).right, lessThanOrEqualTo(810));
+    expect(reading.notes, isEmpty);
+  });
+
+  testWidgets('page turns and pen contact postpone folding, undo survives expansion', (tester) async {
+    final reading = await openSpread(tester);
+    final grip = find.byTooltip('拖动工具栏');
+    await tester.pump(const Duration(seconds: 170));
+    await tester.tapAt(const Offset(1050, 360));
+    await tester.pumpAndSettle();
+    expect(reading.anchor, isNot(beginning));
+    await tester.pump(const Duration(seconds: 30));
+    expect(grip, findsOneWidget);
+    final pen = await tester.startGesture(const Offset(280, 360), kind: PointerDeviceKind.stylus);
+    await tester.pump(const Duration(minutes: 4));
+    expect(grip, findsOneWidget);
+    await pen.up();
+    await tester.pumpAndSettle();
+    expect(reading.notes[reading.chapter], hasLength(1));
+    await tester.pump(const Duration(minutes: 3));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('展开手写工具栏'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pumpAndSettle();
+    expect(reading.notes[reading.chapter], isEmpty);
   });
 
   testWidgets('floating controls keep the same pages and ink coordinates in both orientations',
@@ -891,11 +979,13 @@ void main() {
       await touch.up();
       await tester.pumpAndSettle();
       expect(find.text('高亮'), findsOneWidget);
+      expect(find.byTooltip('拖动工具栏'), findsNothing);
     }
 
     await select();
     await tester.tap(find.text('复制'));
     await tester.pumpAndSettle();
+    expect(find.byTooltip('拖动工具栏'), findsOneWidget);
     expect(copied, '${left.text.substring(2)}\n${right.text.substring(2, 4)}');
     expect(reading.notes, isEmpty);
     await select();

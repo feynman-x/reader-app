@@ -15,11 +15,12 @@ class WritingSurface extends StatefulWidget {
     super.key, required this.page, this.rightPage, required this.strokes, required this.tool,
     required this.color, required this.width, required this.onEdit,
     required this.onTurn, required this.onFocus, required this.hidden,
-    required this.night, this.barsVisible = false, this.highlightColor = const Color(0xfff3c431),
+    required this.night, this.toolbar, this.barsVisible = false, this.highlightColor = const Color(0xfff3c431),
   });
 
   final BookPage page;
   final BookPage? rightPage;
+  final Widget? toolbar;
   final List<Stroke> strokes;
   final Tool tool;
   final Color color;
@@ -331,6 +332,8 @@ class _WritingSurfaceState extends State<WritingSurface> {
   Widget build(BuildContext context) {
     return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
       _surface(),
+      // The floating toolbar can otherwise cover either selection handle or the menu.
+      if (_selection == null && widget.toolbar != null) widget.toolbar!,
       if (_selection case final selection?) ...[
         for (final box in selection.boxes)
           Positioned.fromRect(rect: box, child: const IgnorePointer(

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 
 import 'ink.dart';
@@ -20,26 +21,91 @@ class Brush {
       ? [10.0, 16.0, 24.0][markerSize] : [1.2, 2.2, 3.8][penSize];
 }
 
-class PenBar extends StatelessWidget {
-  const PenBar(this.brush, {super.key, required this.change, this.undo, this.redo});
+class _BarLayout extends SingleChildLayoutDelegate {
+  final Offset position;
+  _BarLayout(this.position);
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) => constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+    (position.dx * size.width - childSize.width / 2).clamp(0.0, size.width - childSize.width),
+    (position.dy * size.height - childSize.height / 2).clamp(0.0, size.height - childSize.height),
+  );
+
+  @override
+  bool shouldRelayout(_BarLayout old) => position != old.position;
+}
+
+class PenBar extends StatefulWidget {
+  const PenBar(this.brush, {super.key, required this.change, this.undo, this.redo,
+    required this.position, required this.onMoved, required this.collapsed, required this.expand});
+  final Offset position;
+  final ValueChanged<Offset> onMoved;
+  final bool collapsed;
+  final VoidCallback expand;
   final Brush brush;
   final VoidCallback change;
   final VoidCallback? undo, redo;
 
   @override
+  State<PenBar> createState() => _PenBarState();
+}
+
+class _PenBarState extends State<PenBar> {
+  Offset? _drag;
+  late Offset _pointer;
+  final _bar = GlobalKey();
+
+  Widget _grip(Widget child) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    dragStartBehavior: DragStartBehavior.down,
+    onTap: widget.collapsed ? widget.expand : null,
+    onPanDown: (event) => _pointer = event.globalPosition,
+    onPanUpdate: (event) {
+      final size = context.size!;
+      final bar = _bar.currentContext!.size!;
+      final origin = _BarLayout(_drag ?? widget.position).getPositionForChild(size, bar);
+      // FittedBox scales local deltas on narrow screens.
+      final center = bar.center(origin) + (event.globalPosition - _pointer);
+      _pointer = event.globalPosition;
+      setState(() => _drag = Offset(
+        center.dx.clamp(bar.width / 2, size.width - bar.width / 2) / size.width,
+        center.dy.clamp(bar.height / 2, size.height - bar.height / 2) / size.height,
+      ));
+    },
+    onPanCancel: () {
+      if (_drag != null) setState(() => _drag = null);
+    },
+    onPanEnd: (_) {
+      if (_drag != null) widget.onMoved(_drag!);
+      _drag = null;
+    },
+    child: child,
+  );
+
+  @override
   Widget build(BuildContext context) {
+    final brush = widget.brush;
     final night = Theme.of(context).brightness == Brightness.dark;
     final accent = night ? const Color(0xff8bcbb5) : jade;
     final separator = Container(width: 1, height: 24,
         margin: const EdgeInsets.symmetric(horizontal: 10),
         color: night ? Colors.white24 : const Color(0xffe3e5df));
+    Widget icon(Tool type, bool active) => Center(child: type == Tool.anchor
+        ? Icon(Icons.anchor_rounded, size: 23, color: active ? accent : null)
+        : Transform.rotate(angle: .56, child: CustomPaint(
+          size: const Size(18, 31),
+          painter: _ToolPainter(type, inkColors[brush.pen], highlights[brush.marker], night),
+        )));
     Widget tool(Tool type, String name) {
       final active = type == brush.tool;
       return Tooltip(message: name, child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () {
           brush.tool = active && type == Tool.anchor ? Tool.pen : type;
-          change();
+          widget.change();
         },
         child: Container(
           width: 45, height: 44,
@@ -48,30 +114,17 @@ class PenBar extends StatelessWidget {
             color: active ? accent.withValues(alpha: .12) : null,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Center(child: type == Tool.anchor
-              ? Icon(Icons.anchor_rounded, size: 23, color: active ? accent : null)
-              : Transform.rotate(angle: .56, child: CustomPaint(
-            size: const Size(18, 31),
-            painter: _ToolPainter(type, inkColors[brush.pen], highlights[brush.marker], night),
-          ))),
+          child: icon(type, active),
         ),
       ));
     }
 
-    return FittedBox(fit: BoxFit.scaleDown, child: DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: const [
-          BoxShadow(blurRadius: 23, offset: Offset(0, 5), color: Color(0x160e362a)),
-          BoxShadow(blurRadius: 4, offset: Offset(0, 2), color: Color(0x0b0e362a)),
-        ],
-      ),
-      child: Material(
-        color: night ? const Color(0xff333c37) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22),
-            side: const BorderSide(color: Color(0x140d4132))),
-        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    Widget expanded() => FittedBox(fit: BoxFit.scaleDown, child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 7, 12, 7),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
+            _grip(Tooltip(message: '拖动工具栏', triggerMode: TooltipTriggerMode.manual,
+                child: SizedBox(width: 38, height: 44,
+                child: Icon(Icons.drag_indicator_rounded, size: 24, color: accent)))),
             tool(Tool.pen, '钢笔'),
             tool(Tool.marker, '荧光笔'),
             tool(Tool.eraser, '橡皮擦'),
@@ -90,7 +143,7 @@ class PenBar extends StatelessWidget {
                 child: InkResponse(onTap: () {
                   if (brush.tool == Tool.eraser) brush.tool = Tool.pen;
                   brush.highlighting ? brush.marker = i : brush.pen = i;
-                  change();
+                  widget.change();
                 }, child: SizedBox(width: 38, height: 44, child: Center(
                   child: Container(
                     width: 28, height: 28, padding: const EdgeInsets.all(3),
@@ -107,7 +160,7 @@ class PenBar extends StatelessWidget {
               onSelected: (i) {
                 if (brush.tool == Tool.eraser) brush.tool = Tool.pen;
                 brush.highlighting ? brush.markerSize = i : brush.penSize = i;
-                change();
+                widget.change();
               },
               itemBuilder: (_) => [
                 for (var i = 0; i < 3; i++)
@@ -121,11 +174,36 @@ class PenBar extends StatelessWidget {
             ),
             ],
             separator,
-            IconButton(tooltip: '撤销', icon: const Icon(Icons.undo_rounded), onPressed: undo),
-            IconButton(tooltip: '重做', icon: const Icon(Icons.redo_rounded), onPressed: redo),
+            IconButton(tooltip: '撤销', icon: const Icon(Icons.undo_rounded), onPressed: widget.undo),
+            IconButton(tooltip: '重做', icon: const Icon(Icons.redo_rounded), onPressed: widget.redo),
           ]),
+        ));
+
+    return CustomSingleChildLayout(
+      delegate: _BarLayout(_drag ?? widget.position),
+      child: DecoratedBox(key: _bar,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: const [
+            BoxShadow(blurRadius: 23, offset: Offset(0, 5), color: Color(0x160e362a)),
+            BoxShadow(blurRadius: 4, offset: Offset(0, 2), color: Color(0x0b0e362a)),
+          ],
         ),
-      ),
+        child: Material(
+          color: night ? const Color(0xff333c37) : Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24),
+              side: const BorderSide(color: Color(0x140d4132))),
+          clipBehavior: Clip.antiAlias,
+          child: AnimatedSize(
+            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 250),
+            curve: Curves.easeInOutCubic,
+            child: widget.collapsed
+                ? _grip(Tooltip(message: '展开手写工具栏', triggerMode: TooltipTriggerMode.manual,
+                    child: SizedBox.square(
+                    dimension: 48, child: icon(brush.tool, true))))
+                : expanded(),
+          ),
+        ),
     ));
   }
 }
