@@ -179,6 +179,10 @@ class _PenBarState extends State<PenBar> {
           ]),
         ));
 
+    final content = widget.collapsed
+        ? _grip(Tooltip(message: '展开手写工具栏', triggerMode: TooltipTriggerMode.manual,
+            child: SizedBox.square(dimension: 48, child: icon(brush.tool, true))))
+        : expanded();
     return CustomSingleChildLayout(
       delegate: _BarLayout(_drag ?? widget.position),
       child: DecoratedBox(key: _bar,
@@ -194,14 +198,10 @@ class _PenBarState extends State<PenBar> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24),
               side: const BorderSide(color: Color(0x140d4132))),
           clipBehavior: Clip.antiAlias,
-          child: AnimatedSize(
-            duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 250),
+          child: MediaQuery.disableAnimationsOf(context) ? content : AnimatedSize(
+            duration: const Duration(milliseconds: 250),
             curve: Curves.easeInOutCubic,
-            child: widget.collapsed
-                ? _grip(Tooltip(message: '展开手写工具栏', triggerMode: TooltipTriggerMode.manual,
-                    child: SizedBox.square(
-                    dimension: 48, child: icon(brush.tool, true))))
-                : expanded(),
+            child: content,
           ),
         ),
     ));

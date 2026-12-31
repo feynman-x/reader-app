@@ -36,7 +36,7 @@ class _ReaderState extends State<Reader> {
   int _columns = 1;
   int get _end => math.min(_index + _columns, _layout!.pages.length);
   int _firstPage(int index) => index - index % _columns;
-  static const _controlTimeout = Duration(seconds: 5);
+  static const _controlTimeout = Duration(milliseconds: 2500);
   Timer? _inkTimer, _barTimer, _headerTimer;
   bool _barsVisible = true;
   bool _collapsed = false;

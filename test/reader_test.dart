@@ -465,19 +465,19 @@ void main() {
     }
   });
 
-  testWidgets('page turns do not postpone folding and center taps restore the bars for five seconds', (tester) async {
+  testWidgets('page turns do not postpone folding and center taps restore the bars for 2.5 seconds', (tester) async {
     final reading = await openSpread(tester);
     final header = find.byTooltip('阅读设置');
     final footer = find.byTooltip('下一页');
     final bubble = find.byTooltip('展开手写工具栏');
-    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 2499));
     await tester.tapAt(const Offset(1050, 360));
     await tester.pump();
     expect(reading.anchor, isNot(beginning));
     expect(header, findsOneWidget);
     expect(footer, findsOneWidget);
     final page = tester.widget<WritingSurface>(find.byType(WritingSurface)).page;
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 1));
     await tester.pumpAndSettle();
     expect(header, findsNothing);
     expect(footer, findsNothing);
@@ -487,7 +487,7 @@ void main() {
     expect(header, findsOneWidget);
     expect(footer, findsOneWidget);
     expect(bubble, findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 2500));
     await tester.pumpAndSettle();
     expect(header, findsNothing);
     expect(footer, findsNothing);
@@ -496,20 +496,20 @@ void main() {
 
   testWidgets('revealing the header does not restart the pen timer', (tester) async {
     await openSpread(tester);
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 2500));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('展开手写工具栏'));
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 1200));
     await tester.tapAt(const Offset(600, 350));
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 1300));
     await tester.pumpAndSettle();
     expect(find.byTooltip('展开手写工具栏'), findsOneWidget);
     expect(find.byTooltip('阅读设置'), findsOneWidget);
   });
 
-  testWidgets('idle toolbar folds after five seconds, moves and restores the active brush', (tester) async {
+  testWidgets('idle toolbar folds after 2.5 seconds, moves and restores the active brush', (tester) async {
     final reading = await openSpread(tester);
     final grip = find.byTooltip('拖动工具栏');
     final bubble = find.byTooltip('展开手写工具栏');
@@ -521,14 +521,14 @@ void main() {
     await tester.pumpAndSettle();
     expect((tester.getCenter(grip) - initial - shift).distance, lessThan(.1));
     expect(reading.notes, isEmpty);
-    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 1500));
     await tester.tap(find.byTooltip('荧光笔'));
     await tester.pumpAndSettle();
     final brush = tester.widget<WritingSurface>(surface);
     expect(brush.tool, Tool.marker);
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 1200));
     expect(grip, findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 1300));
     await tester.pumpAndSettle();
     expect(tester.getSize(bubble), const Size.square(48));
     final before = tester.getCenter(bubble);
@@ -573,7 +573,7 @@ void main() {
   testWidgets('pen contact postpones folding, undo survives expansion', (tester) async {
     final reading = await openSpread(tester);
     final grip = find.byTooltip('拖动工具栏');
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 1));
     await tester.tapAt(const Offset(1050, 360));
     await tester.pumpAndSettle();
     expect(reading.anchor, isNot(beginning));
@@ -585,7 +585,7 @@ void main() {
     await pen.up();
     await tester.pumpAndSettle();
     expect(reading.notes[reading.chapter], hasLength(1));
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 2500));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('展开手写工具栏'));
     await tester.pumpAndSettle();
@@ -879,6 +879,8 @@ void main() {
     expect(hint, findsOneWidget);
     await tester.pumpAndSettle();
     expect(hint, findsNothing);
+    await tester.tap(find.byTooltip('展开手写工具栏'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('撤销'));
     await tester.pumpAndSettle();
     expect(reading.notes[0], same(pair));
@@ -1078,6 +1080,8 @@ void main() {
     expect(marks.first.anchor, (block: left.block, offset: 2));
     expect(marks.last.rangeEnd, 4);
     expect(marks.every((s) => s.textHighlight), isTrue);
+    await tester.tap(find.byTooltip('展开手写工具栏'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('撤销'));
     await tester.pumpAndSettle();
     expect(reading.notes[0], isEmpty);
