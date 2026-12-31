@@ -40,11 +40,11 @@ class _BarLayout extends SingleChildLayoutDelegate {
 
 class PenBar extends StatefulWidget {
   const PenBar(this.brush, {super.key, required this.change, this.undo, this.redo,
-    required this.position, required this.onMoved, required this.collapsed, required this.expand});
+    required this.position, required this.onMoved, required this.collapsed, required this.toggleCollapsed});
   final Offset position;
   final ValueChanged<Offset> onMoved;
   final bool collapsed;
-  final VoidCallback expand;
+  final VoidCallback toggleCollapsed;
   final Brush brush;
   final VoidCallback change;
   final VoidCallback? undo, redo;
@@ -61,7 +61,7 @@ class _PenBarState extends State<PenBar> {
   Widget _grip(Widget child) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     dragStartBehavior: DragStartBehavior.down,
-    onTap: widget.collapsed ? widget.expand : null,
+    onTap: widget.collapsed ? widget.toggleCollapsed : null,
     onPanDown: (event) => _pointer = event.globalPosition,
     onPanUpdate: (event) {
       final size = context.size!;
@@ -176,6 +176,8 @@ class _PenBarState extends State<PenBar> {
             separator,
             IconButton(tooltip: '撤销', icon: const Icon(Icons.undo_rounded), onPressed: widget.undo),
             IconButton(tooltip: '重做', icon: const Icon(Icons.redo_rounded), onPressed: widget.redo),
+            IconButton(tooltip: '收起手写工具栏', onPressed: widget.toggleCollapsed,
+                icon: Icon(Icons.keyboard_arrow_down_rounded, size: 28, color: accent)),
           ]),
         ));
 

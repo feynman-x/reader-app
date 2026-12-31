@@ -404,8 +404,8 @@ class _ReaderState extends State<Reader> {
         setState(() => reading.barPosition = position);
         _savePosition();
       },
-      expand: () {
-        setState(() => _collapsed = false);
+      toggleCollapsed: () {
+        setState(() => _collapsed = !_collapsed);
         _scheduleCollapse();
       },
       change: () {

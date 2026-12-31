@@ -509,6 +509,28 @@ void main() {
     expect(find.byTooltip('阅读设置'), findsOneWidget);
   });
 
+  testWidgets('manual collapse leaves the reading controls and active tool intact', (tester) async {
+    final reading = await openSpread(tester);
+    final collapse = find.byTooltip('收起手写工具栏');
+    final expand = find.byTooltip('展开手写工具栏');
+    await tester.tap(find.byTooltip('锚点'));
+    await tester.pumpAndSettle();
+    await tester.tap(collapse);
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    expect(find.byTooltip('阅读设置'), findsOneWidget);
+    expect(find.byTooltip('下一页'), findsOneWidget);
+    await tester.tap(expand);
+    await tester.pumpAndSettle();
+    expect(collapse, findsOneWidget);
+    expect(tester.widget<WritingSurface>(find.byType(WritingSurface)).tool, Tool.anchor);
+    expect(reading.notes, isEmpty);
+    expect(reading.anchor, beginning);
+    await tester.pump(const Duration(milliseconds: 2500));
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+  });
+
   testWidgets('idle toolbar folds after 2.5 seconds, moves and restores the active brush', (tester) async {
     final reading = await openSpread(tester);
     final grip = find.byTooltip('拖动工具栏');
