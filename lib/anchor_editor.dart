@@ -4,15 +4,17 @@ import 'package:flutter/material.dart';
 
 import 'ink.dart';
 import 'layout.dart';
+import 'text_selection.dart';
 
 typedef _Group = ({List<Trace> traces, Rect bounds, _Target target});
 
-typedef _Target = ({BookLine line, int glyph});
+typedef _Target = ({BookLine line, int glyph, Anchor? end});
 
 class AnchorEditor extends ChangeNotifier {
   BookPage? _page;
   final _selected = <Trace>{};
   _Target? _target, _preview;
+  PageSelection? _resize;
   Offset? _start;
   bool _dragging = false;
   Offset _shift = Offset.zero;
@@ -52,6 +54,7 @@ class AnchorEditor extends ChangeNotifier {
     _page = null;
     _selected.clear();
     _target = _preview = null;
+    _resize = null;
     _start = null;
     _dragging = false;
     notifyListeners();
@@ -70,7 +73,7 @@ class AnchorEditor extends ChangeNotifier {
     if (line.paragraph == null || !line.box.contains(point)) return null;
     final glyph = line.nearestGlyph(point.dx);
     if (line.glyphText(glyph).trim().isEmpty) return null;
-    return (line: line, glyph: glyph);
+    return (line: line, glyph: glyph, end: null);
   }
 
   void _prepareMerge(List<Trace> traces) {
@@ -91,7 +94,8 @@ class AnchorEditor extends ChangeNotifier {
       final line = _page!.lines.where((l) => l.contains(anchor)).firstOrNull;
       if (line?.paragraph == null) continue;
       final bounds = _boundsOf(group);
-      _candidates.add((traces: group, bounds: bounds, target: (line: line!, glyph: anchor.offset)));
+      _candidates.add((traces: group, bounds: bounds,
+          target: (line: line!, glyph: anchor.offset, end: group.first.stroke.anchorEnd)));
     }
   }
 
@@ -111,17 +115,34 @@ class AnchorEditor extends ChangeNotifier {
     mergeTarget.value = _merge?.traces.first.stroke;
   }
 
+  PageSelection _range(_Target target) =>
+      PageSelection.forNote(_page!, target.line, target.glyph, target.end);
+
+  static Offset _connector(_Target target, PageSelection range) {
+    if (target.end == null) return _box(target).bottomCenter;
+    final boxes = range.boxes.toList();
+    var half = boxes.fold(0.0, (total, rect) => total + rect.width) / 2;
+    for (final box in boxes) {
+      if (half <= box.width) return Offset(box.left + half, box.bottom);
+      half -= box.width;
+    }
+    return boxes.last.bottomCenter;
+  }
+
   void move(Offset point, [List<Trace> traces = const []]) {
     if (_target == null || _start == null) return;
     final delta = point - _start!;
     if (!_dragging && moving.value.isEmpty) {
       if (delta.distance < 4) return;
-      final glyph = _box(_target!);
-      final distance = (glyph.bottomCenter - _start!).distance;
-      if (distance > 7 && _frame.contains(_start!)) {
+      final range = _range(_target!);
+      final distance = (_connector(_target!, range) - _start!).distance;
+      if (distance > 7 && range.grab(_start!, stylus: true)) {
+        _resize = range;
+        _dragging = true;
+      } else if (distance > 7 && _frame.contains(_start!)) {
         _prepareMerge(traces);
         moving.value = _selected;
-      } else if (distance <= 14 || glyph.inflate(5).contains(_start!)) {
+      } else if (distance <= 14 || range.boxes.any((box) => box.inflate(5).contains(_start!))) {
         _dragging = true;
       } else {
         return;
@@ -134,6 +155,13 @@ class AnchorEditor extends ChangeNotifier {
       _shift = Offset(delta.dx.clamp(math.min(0.0, -box.left), math.max(0.0, size.width - box.right)),
           delta.dy.clamp(math.min(0.0, -box.top), math.max(0.0, size.height - box.bottom)));
       if (_candidates.isNotEmpty) _previewMerge();
+      notifyListeners();
+      return;
+    }
+    final resize = _resize;
+    if (resize != null) {
+      resize.move(point);
+      _preview = (line: resize.firstLine, glyph: resize.firstOffset, end: resize.lastAnchor);
       notifyListeners();
       return;
     }
@@ -173,7 +201,8 @@ class AnchorEditor extends ChangeNotifier {
 
   void _showTarget() {
     final anchor = _selected.first.stroke.anchor;
-    _target = (line: _page!.lines.firstWhere((l) => l.contains(anchor)), glyph: anchor.offset);
+    _target = (line: _page!.lines.firstWhere((l) => l.contains(anchor)), glyph: anchor.offset,
+        end: _selected.first.stroke.anchorEnd);
     notifyListeners();
   }
 
@@ -203,7 +232,8 @@ class AnchorEditor extends ChangeNotifier {
           final moved = source.contains(trace) ? Trace(trace.stroke, [
             for (final s in trace.samples) (point: s.point + delta, pressure: s.pressure),
           ]) : trace;
-          return Trace(moved.reanchor(_page!, merge.target.line, merge.target.glyph, margin, id),
+          return Trace(moved.reanchor(_page!, merge.target.line, merge.target.glyph, margin, id,
+              anchorEnd: merge.target.end),
               moved.samples);
         });
       }
@@ -216,6 +246,7 @@ class AnchorEditor extends ChangeNotifier {
       return null;
     }
     final target = _preview;
+    _resize = null;
     _dragging = false;
     _preview = null;
     if (target == null || (target == _target && _selected.every(
@@ -229,7 +260,7 @@ class AnchorEditor extends ChangeNotifier {
     final margin = _selected.every((t) => t.stroke.margin == side) ? side : 0;
     _target = target;
     return _replace(strokes, (t) => Trace(
-        t.reanchor(_page!, target.line, target.glyph, margin, group), t.samples));
+        t.reanchor(_page!, target.line, target.glyph, margin, group, anchorEnd: target.end), t.samples));
   }
 
   List<Stroke> _replace(List<Stroke> strokes, Trace Function(Trace) change) {
@@ -250,7 +281,7 @@ class AnchorEditor extends ChangeNotifier {
       final traces = {for (final trace in entry.value) trace.stroke: trace};
       if (!strokes.every(traces.containsKey)) break;
       _page = entry.key;
-      _target = (line: line, glyph: anchor.offset);
+      _target = (line: line, glyph: anchor.offset, end: strokes.first.anchorEnd);
       _selected..clear()..addAll(strokes.map((s) => traces[s]!));
       notifyListeners();
       return;
@@ -320,7 +351,8 @@ class AnchorPainter extends CustomPainter {
     final merge = editor._merge;
     final target = merge?.target ?? editor._preview ?? editor._target!;
     final glyph = AnchorEditor._box(target);
-    final handle = glyph.bottomCenter;
+    final range = editor._range(target);
+    final handle = AnchorEditor._connector(target, range);
     var box = editor._frame.shift(editor._shift);
     final pen = Paint()..color = accent..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
@@ -376,14 +408,22 @@ class AnchorPainter extends CustomPainter {
         ..style = PaintingStyle.stroke..strokeWidth = 2
         ..color = accent.withValues(alpha: .6 * (1 - pulse)));
     }
-    final highlight = RRect.fromRectAndRadius(glyph, const Radius.circular(4));
-    canvas.drawRRect(highlight, Paint()..color = accent.withValues(alpha: .18 + .22 * (1 - pulse)));
-    canvas.drawRRect(highlight, pen);
+    for (final rect in target.end == null ? [glyph] : range.boxes) {
+      final highlight = RRect.fromRectAndRadius(rect, const Radius.circular(4));
+      canvas.drawRRect(highlight, Paint()..color = accent.withValues(alpha: .18 + .22 * (1 - pulse)));
+      canvas.drawRRect(highlight, pen);
+    }
+    if (reveal == null && merge == null && editor.moving.value.isEmpty) {
+      for (final grip in [range.startHandle, range.endHandle]) {
+        canvas.drawCircle(grip, 6, Paint()..color = Colors.white);
+        canvas.drawCircle(grip, 4.5, Paint()..color = accent);
+      }
+    }
     canvas.drawCircle(handle, 6.5 + 2 * (1 - pulse), Paint()..color = accent);
     canvas.drawCircle(handle, 3, Paint()..color = Colors.white);
     // A short connector can disappear between the handwriting and the glyph.
     final magnify = glyph.overlaps(box) || (reveal != null && gap < 28);
-    if (merge != null) return;
+    if (merge != null || editor._resize != null || target.end != null) return;
     if (editor._dragging ? editor._preview == null : !magnify) return;
 
     final text = target.line.glyphText(target.glyph);

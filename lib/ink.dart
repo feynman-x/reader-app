@@ -17,6 +17,8 @@ Rect boundsOf(List<Sample> points) {
 
 class Stroke {
   final Anchor anchor;
+  // Last glyph of a handwriting anchor. Unlike rangeEnd, this never stretches the ink.
+  final Anchor? anchorEnd;
   final int? rangeEnd;
   final int margin;
   final int? group;
@@ -27,7 +29,7 @@ class Stroke {
   final List<Sample> points;
 
   Stroke(this.anchor, this.rangeEnd, this.color, this.width, this.marker, this.points,
-      {this.margin = 0, this.group, this.textHighlight = false});
+      {this.margin = 0, this.group, this.textHighlight = false, this.anchorEnd});
 
   static Offset _origin(BookPage page, Rect glyph, int margin, bool range) {
     if (margin < 0) return Offset(page.margin, glyph.center.dy);
@@ -101,7 +103,7 @@ class Stroke {
   }
 
   factory Stroke._relative(BookPage page, BookLine line, int glyph, List<Sample> samples,
-      Color color, double width, bool marker, int margin, int? end, int? group) {
+      Color color, double width, bool marker, int margin, int? end, int? group, {Anchor? anchorEnd}) {
     final firstBox = line.glyphBox(glyph);
     final origin = _origin(page, firstBox, margin, end != null);
     final span = end == null ? line.unit : line.glyphBox(end - 1).right - origin.dx;
@@ -109,7 +111,7 @@ class Stroke {
       for (final s in samples)
         (point: Offset((s.point.dx - origin.dx) / math.max(span, .01),
             (s.point.dy - origin.dy) / line.unit), pressure: s.pressure),
-    ], margin: margin, group: group);
+    ], margin: margin, group: group, anchorEnd: anchorEnd);
   }
 
   // A range is intersected with each new line, even across page breaks.
@@ -133,6 +135,7 @@ class Stroke {
 
   Map<String, dynamic> toJson() => {
     'block': anchor.block, 'offset': anchor.offset, 'end': rangeEnd,
+    if (anchorEnd case final last?) 'anchorEnd': {'block': last.block, 'offset': last.offset},
     'margin': margin,
     if (textHighlight) 'textHighlight': true,
     if (group != null) 'group': group,
@@ -144,6 +147,10 @@ class Stroke {
     (block: json['block'] as int, offset: json['offset'] as int),
     json['end'], Color(json['color']), json['width'], json['marker'],
     [for (final s in json['points']) (point: Offset(s[0], s[1]), pressure: s[2] as double)],
+    anchorEnd: switch (json['anchorEnd']) {
+      {'block': int block, 'offset': int offset} => (block: block, offset: offset),
+      _ => null,
+    },
     textHighlight: json['textHighlight'] == true,
     margin: json['margin'] ?? 0, group: json['group'],
   );
@@ -157,14 +164,15 @@ class Trace {
   Trace(this.stroke, this.samples, {this.highlightHeight});
 
   // Rebase the displayed points, including any page-edge corrections, in the new glyph's units.
-  Stroke reanchor(BookPage page, BookLine line, int glyph, int margin, int group) =>
-      Stroke._relative(page, line, glyph, samples, stroke.color, stroke.width, false, margin, null, group);
+  Stroke reanchor(BookPage page, BookLine line, int glyph, int margin, int group, {Anchor? anchorEnd}) =>
+      Stroke._relative(page, line, glyph, samples, stroke.color, stroke.width, false, margin, null, group,
+          anchorEnd: anchorEnd);
 
   Trace moved(BookPage page, Offset delta, int margin) {
     final line = page.lines.firstWhere((l) => l.contains(stroke.anchor));
     final shifted = [for (final s in samples) (point: s.point + delta, pressure: s.pressure)];
     return Trace(Stroke._relative(page, line, stroke.anchor.offset, shifted, stroke.color,
-        stroke.width, false, margin, null, stroke.group), shifted);
+        stroke.width, false, margin, null, stroke.group, anchorEnd: stroke.anchorEnd), shifted);
   }
 
   bool hit(Offset point) {

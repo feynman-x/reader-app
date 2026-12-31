@@ -158,12 +158,52 @@ void main() {
     expect(projected.pressure, .55);
   });
 
+  test('note grips resize across lines without stretching or duplicating the ink', () {
+    final page = layout(const Size(380, 900)).pages.first;
+    final lines = page.lines.where((l) => l.block == 2).toList();
+    final first = lines.first, next = lines[1];
+    final editor = AnchorEditor();
+    addTearDown(editor.dispose);
+    var strokes = [
+      for (final dx in [0.0, .8])
+        Stroke((block: 2, offset: 4), null, Colors.green, 3, false,
+            [sample(Offset(dx, 2))], group: 8),
+    ];
+    final initial = visibleInk(strokes, page);
+    editor.selectGroup(page, initial, strokes.first);
+    void resize(Offset handle, Offset to) {
+      final traces = visibleInk(strokes, page);
+      editor.sync({page: traces});
+      editor.start(page, handle);
+      strokes = editor.finish(to, traces, strokes)!;
+      final after = visibleInk(strokes, page);
+      expect(after, hasLength(2));
+      for (final (i, trace) in after.indexed) {
+        expect((trace.bounds.center - initial[i].bounds.center).distance, lessThan(.01));
+        expect(trace.stroke.rangeEnd, isNull);
+        expect(trace.stroke.groupKey, strokes.first.groupKey);
+      }
+    }
+    final glyph = first.glyphBox(4);
+    final dy = first.unit * .59 + 7;
+    resize(Offset(glyph.right, glyph.center.dy + dy), next.glyphBox(next.start + 2).center);
+    final end = (block: 2, offset: next.start + 2);
+    expect(strokes.every((s) => s.anchorEnd == end), isTrue);
+    resize(Offset(glyph.left, glyph.center.dy - dy), first.glyphBox(2).center);
+    expect(strokes.first.anchor.offset, 2);
+    expect(strokes.last.anchorEnd, end);
+    final last = next.glyphBox(end.offset);
+    resize(Offset(last.right, last.center.dy + dy), first.glyphBox(2).center);
+    expect(strokes.every((s) => s.anchorEnd == null), isTrue);
+  });
+
   test('whole notes preview the largest overlap and merge at the destination anchor', () {
     final page = layout(const Size(1200, 540)).pages.first;
     final line = page.lines.firstWhere((l) => l.block == 2);
     Stroke note(int glyph, int group, double shift) => Stroke(
         (block: 2, offset: glyph), null, Colors.green, 3, false,
-        [sample(Offset(shift, 0)), sample(Offset(shift + 1, 1))], group: group);
+        [sample(Offset(shift, 0)), sample(Offset(shift + 1, 1))], group: group,
+        anchorEnd: group == 2 ? (block: 2, offset: 17) : null);
     final strokes = [note(3, 1, 0), note(3, 1, 1), note(12, 2, 0),
         note(12, 2, 1), note(12, 3, 1.6)];
     final traces = visibleInk(strokes, page);
@@ -180,6 +220,7 @@ void main() {
     final merged = editor.finish(end, traces, strokes)!;
     expect(editor.mergeTarget.value, isNull);
     expect(merged.take(4).every((s) => s.groupKey == strokes[2].groupKey), isTrue);
+    expect(merged.take(4).every((s) => s.anchorEnd == (block: 2, offset: 17)), isTrue);
     expect(merged.last, same(strokes.last));
     final restored = visibleInk([for (final s in merged) Stroke.fromJson(jsonDecode(jsonEncode(s)))], page);
     for (final (i, trace) in restored.indexed) {
@@ -209,7 +250,7 @@ void main() {
     final strokes = [
       for (final dx in [0.0, 32.0])
         Stroke((block: 2, offset: 15), null, Colors.green, 3, false,
-            [sample(Offset(dx / row.unit, 0))], group: 12),
+            [sample(Offset(dx / row.unit, 0))], group: 12, anchorEnd: (block: 2, offset: 21)),
     ];
     final traces = visibleInk(strokes, page);
     final editor = AnchorEditor();
@@ -228,6 +269,7 @@ void main() {
     final moved = editor.finish(destination, atEdge, edge)!;
     expect(moved.first.groupKey, strokes.first.groupKey);
     expect(moved.last.groupKey, strokes.last.groupKey);
+    expect(moved.every((s) => s.anchorEnd == (block: 2, offset: 21)), isTrue);
     reading.notes[0] = moved;
     await reading.saveInk();
     final bytes = await (await reading.exportCopy()).readAsBytes();

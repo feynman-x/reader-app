@@ -229,6 +229,12 @@ List<Stroke> _decodeChapter(Book book, int chapter, dynamic data) {
 Stroke _checkedStroke(List<Block> blocks, Stroke stroke) {
   final length = blocks[stroke.anchor.block].length;
   final end = stroke.rangeEnd ?? stroke.anchor.offset + 1;
+  final last = stroke.anchorEnd;
+  if (last != null && (last.block < stroke.anchor.block || last.block >= blocks.length ||
+      last.offset < 0 || last.offset >= blocks[last.block].length || blocks[last.block].image != null ||
+      (last.block == stroke.anchor.block && last.offset <= stroke.anchor.offset))) {
+    throw const FormatException('批注范围无效');
+  }
   if (stroke.anchor.offset < 0 || end <= stroke.anchor.offset || end > length ||
       stroke.margin.abs() > 1 || stroke.width <= 0 || stroke.width > 100 ||
       stroke.points.isEmpty || stroke.points.any((s) => !s.point.isFinite ||

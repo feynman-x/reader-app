@@ -33,6 +33,25 @@ class PageSelection {
     return null;
   }
 
+  // A note stays on the page of its first glyph, even if the range wraps onto the next page.
+  factory PageSelection.forNote(BookPage page, BookLine line, int offset, Anchor? end) {
+    final rows = [for (final l in page.lines) if (l.paragraph != null) (line: l, x: 0.0)];
+    final selection = PageSelection._(rows, page.size.width,
+        (row: rows.indexWhere((row) => row.line == line), offset: offset));
+    if (end != null) {
+      final last = rows.indexWhere((row) => row.line.contains(end));
+      selection._moving = last < 0
+          ? (row: rows.length - 1, offset: rows.last.line.end - 1)
+          : (row: last, offset: end.offset);
+    }
+    return selection;
+  }
+
+  BookLine get firstLine => _rows[_first.row].line;
+  int get firstOffset => _first.offset;
+  Anchor? get lastAnchor => _first == _last ? null :
+      (block: _rows[_last.row].line.block, offset: _last.offset);
+
   bool get _backward => _moving.row < _fixed.row ||
       (_moving.row == _fixed.row && _moving.offset < _fixed.offset);
   _Glyph get _first => _backward ? _moving : _fixed;
@@ -48,14 +67,15 @@ class PageSelection {
   Offset get startHandle => _box(_first).topLeft.translate(0, -7);
   Offset get endHandle => _box(_last).bottomRight.translate(0, 7);
 
-  bool grab(Offset point) {
+  bool grab(Offset point, {bool stylus = false}) {
     final a = (point - startHandle).distance;
     final b = (point - endHandle).distance;
-    if (math.min(a, b) > 24) return false;
+    if (math.min(a, b) > (stylus ? 9 : 24)) return false;
     final first = _first, last = _last;
     _moving = a < b ? first : last;
     _fixed = a < b ? last : first;
     _shift = _box(_moving).center - point;
+    if (stylus) _shift = Offset(0, _shift.dy / 2);
     return true;
   }
 
