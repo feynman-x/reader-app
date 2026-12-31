@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -35,27 +36,48 @@ class _ReaderState extends State<Reader> {
   int _columns = 1;
   int get _end => math.min(_index + _columns, _layout!.pages.length);
   int _firstPage(int index) => index - index % _columns;
-  Timer? _inkTimer, _barTimer;
+  static const _controlTimeout = Duration(seconds: 5);
+  Timer? _inkTimer, _barTimer, _headerTimer;
+  bool _barsVisible = true;
   bool _collapsed = false;
   final _pointers = <int>{};
   late final AppLifecycleListener _lifecycle;
 
+  void _scheduleHide() {
+    _headerTimer?.cancel();
+    if (!_barsVisible) return;
+    _headerTimer = Timer(_controlTimeout, () => setState(() => _barsVisible = false));
+  }
+
+  void _toggleControls() {
+    final wasFocused = focus;
+    setState(() {
+      focus = _barsVisible;
+      _barsVisible = !_barsVisible;
+    });
+    _scheduleHide();
+    if (focus != wasFocused) _scheduleCollapse();
+  }
+
+  void _holdToolbar(PointerDownEvent event) {
+    _pointers.add(event.pointer);
+    _barTimer?.cancel();
+  }
+
   void _scheduleCollapse() {
     _barTimer?.cancel();
-    if (_collapsed || _pointers.isNotEmpty) return;
-    _barTimer = Timer(const Duration(minutes: 3), () {
-      if (!focus && !hidden) setState(() => _collapsed = true);
-    });
+    if (_collapsed || hidden || focus || _pointers.isNotEmpty) return;
+    _barTimer = Timer(_controlTimeout, () => setState(() => _collapsed = true));
   }
 
   void _release(PointerEvent event) {
-    _pointers.remove(event.pointer);
-    _scheduleCollapse();
+    if (_pointers.remove(event.pointer)) _scheduleCollapse();
   }
 
   @override
   void initState() {
     super.initState();
+    _scheduleHide();
     _scheduleCollapse();
     _lifecycle = AppLifecycleListener(onPause: _flush);
     _flush();
@@ -69,6 +91,7 @@ class _ReaderState extends State<Reader> {
   @override
   void dispose() {
     _barTimer?.cancel();
+    _headerTimer?.cancel();
     _lifecycle.dispose();
     _flush();
     _layout?.dispose();
@@ -210,7 +233,10 @@ class _ReaderState extends State<Reader> {
                   trailing: selected ? Icon(Icons.bookmark_rounded, color: accent, size: 19) : null,
                   onTap: () {
                     Navigator.pop(ctx);
-                    if (annotations) hidden = false;
+                    if (annotations && hidden) {
+                      hidden = false;
+                      _scheduleCollapse();
+                    }
                     _go(index, anchor: stroke?.anchor ?? beginning);
                   },
                 );
@@ -334,7 +360,10 @@ class _ReaderState extends State<Reader> {
         if (!compact) const SizedBox(width: 6),
         IconButton(tooltip: hidden ? '显示批注' : '隐藏批注',
           icon: Icon(hidden ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 22),
-          onPressed: () => setState(() => hidden = !hidden)),
+          onPressed: () {
+            setState(() => hidden = !hidden);
+            _scheduleCollapse();
+          }),
         IconButton(tooltip: '阅读设置', onPressed: () => _settings(context),
             icon: const Text('Aa', style: TextStyle(fontFamily: 'NotoSerifSC',
                 fontWeight: FontWeight.bold, fontSize: 20))),
@@ -369,7 +398,8 @@ class _ReaderState extends State<Reader> {
 
   Widget _toolbar(bool compact, double footer) => Positioned(
     top: compact ? 62 : 76, bottom: footer + 8, left: 10, right: 10,
-    child: PenBar(brush, position: reading.barPosition, collapsed: _collapsed,
+    child: Listener(onPointerDown: _holdToolbar, child: PenBar(brush,
+      position: reading.barPosition, collapsed: _collapsed,
       onMoved: (position) {
         setState(() => reading.barPosition = position);
         _savePosition();
@@ -390,7 +420,7 @@ class _ReaderState extends State<Reader> {
         undo.add(strokes);
         _edit(redo.removeLast(), history: true);
       },
-    ),
+    )),
   );
 
   Widget _content(BuildContext context, BoxConstraints constraints) {
@@ -415,8 +445,11 @@ class _ReaderState extends State<Reader> {
     }
     _index = _firstPage(_layout!.pageAt(reading.anchor));
     final visible = pages.sublist(_index, _end);
-    Widget bar(Widget child) => Material(color: papers[reading.paper],
-        elevation: 3, shadowColor: Colors.black26, surfaceTintColor: Colors.transparent, child: child);
+    Widget bar(Widget child) => IgnorePointer(ignoring: !_barsVisible, child: AnimatedSwitcher(
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 200),
+      child: _barsVisible ? Material(color: papers[reading.paper], elevation: 3,
+          shadowColor: Colors.black26, surfaceTintColor: Colors.transparent, child: child) : null,
+    ));
     return Stack(fit: StackFit.expand, children: [
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
           textDirection: TextDirection.ltr, children: [
@@ -428,14 +461,12 @@ class _ReaderState extends State<Reader> {
             color: muted.withValues(alpha: .2))),
       WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
           strokes: strokes, tool: brush.tool, hidden: hidden, night: night,
-          barsVisible: !focus, highlightColor: highlights[brush.marker],
+          barsVisible: _barsVisible, highlightColor: highlights[brush.marker],
           toolbar: focus || hidden ? null : _toolbar(compact, footer),
           color: brush.color, width: brush.width, onEdit: _edit,
-          onFocus: () => setState(() => focus = !focus), onTurn: _turn),
-      if (!focus)
-        Positioned(top: 0, left: 0, right: 0, child: bar(_header(context, compact))),
-      if (!focus)
-        Positioned(bottom: 0, left: 0, right: 0, height: footer, child: bar(_footer(compact))),
+          onFocus: _toggleControls, onTurn: _turn),
+      Positioned(top: 0, left: 0, right: 0, child: bar(_header(context, compact))),
+      Positioned(bottom: 0, left: 0, right: 0, height: footer, child: bar(_footer(compact))),
     ]);
   }
 
@@ -454,8 +485,9 @@ class _ReaderState extends State<Reader> {
         child: Scaffold(backgroundColor: paper, body: SafeArea(
           child: Listener(
             onPointerDown: (event) {
-              _pointers.add(event.pointer);
-              _barTimer?.cancel();
+              if (event.kind == PointerDeviceKind.stylus || event.kind == PointerDeviceKind.invertedStylus) {
+                _holdToolbar(event);
+              }
             },
             onPointerUp: _release, onPointerCancel: _release,
             child: LayoutBuilder(builder: _content),
