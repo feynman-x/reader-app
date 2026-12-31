@@ -197,6 +197,40 @@ void main() {
     expect(strokes.every((s) => s.anchorEnd == null), isTrue);
   });
 
+  test('notes merge within 24 logical pixels of the nearest ink bounds', () {
+    final page = layout(const Size(1200, 540)).pages.first;
+    final editor = AnchorEditor();
+    addTearDown(editor.dispose);
+    final strokes = [
+      for (final id in [1, 2, 3])
+        Stroke((block: 2, offset: id + 2), null, Colors.green, 4, false,
+            [sample(Offset.zero)], group: id),
+    ];
+    const start = Offset(300, 180);
+    final traces = [
+      Trace(strokes[0], [sample(start)]),
+      Trace(strokes[1], [sample(const Offset(500, 180))]),
+      Trace(strokes[2], [sample(const Offset(540, 180))]),
+    ];
+    editor.selectGroup(page, traces, strokes.first);
+    editor.start(page, start);
+    void preview(double x, double y, Stroke? expected) {
+      editor.move(Offset(x, y), traces);
+      expect(editor.mergeTarget.value, expected);
+    }
+    // The two 4dp strokes each extend 2dp past their centre.
+    preview(471, 180, null);
+    preview(472, 180, strokes[1]);
+    preview(478, 158, null);
+    preview(480, 160, strokes[1]);
+    preview(526, 180, strokes[2]);
+    preview(465, 180, null);
+    final merged = editor.finish(const Offset(526, 180), traces, strokes)!;
+    expect(merged.first.groupKey, strokes[2].groupKey);
+    expect(merged[1], same(strokes[1]));
+    expect(editor.mergeTarget.value, isNull);
+  });
+
   test('whole notes preview the largest overlap and merge at the destination anchor', () {
     final page = layout(const Size(1200, 540)).pages.first;
     final line = page.lines.firstWhere((l) => l.block == 2);

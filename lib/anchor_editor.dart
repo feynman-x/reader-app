@@ -99,16 +99,23 @@ class AnchorEditor extends ChangeNotifier {
     }
   }
 
+  static const _mergeDistance = 24.0;
+
   void _previewMerge() {
     final box = _boundsOf(_selected).shift(_shift);
-    var best = 0.0;
+    var bestDistanceSquared = _mergeDistance * _mergeDistance;
+    var bestArea = -1.0;
     _merge = null;
     for (final group in _candidates) {
       final overlap = box.intersect(group.bounds);
-      if (overlap.isEmpty) continue;
-      final area = overlap.width * overlap.height;
-      if (area > best) {
-        best = area;
+      // Negative intersection dimensions are the gaps between the two axes' intervals.
+      final dx = math.min(0.0, overlap.width);
+      final dy = math.min(0.0, overlap.height);
+      final squared = dx * dx + dy * dy;
+      final area = overlap.isEmpty ? 0.0 : overlap.width * overlap.height;
+      if (squared < bestDistanceSquared || (squared == bestDistanceSquared && area > bestArea)) {
+        bestDistanceSquared = squared;
+        bestArea = area;
         _merge = group;
       }
     }
