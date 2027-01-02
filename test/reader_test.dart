@@ -944,6 +944,26 @@ void main() {
     expect(reading.notes[0]!.single, same(first));
   });
 
+  testWidgets('reading shows one dotted endpoint per distant note and none over its text', (tester) async {
+    final page = layout(const Size(800, 600)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    Stroke note(int group, double dx) => Stroke((block: line.block, offset: 6), null,
+        Colors.black, 2, false, [sample(Offset(dx, 0))], group: group);
+    Future<void> show(List<Stroke> strokes) => tester.pumpWidget(WritingSurface(
+      page: page, strokes: strokes, tool: Tool.pen, color: Colors.black, width: 2,
+      hidden: false, night: false, onEdit: (_) {}, onTurn: (_) {}, onFocus: () {},
+    ));
+    final marks = find.byType(CustomPaint).first;
+    await show([note(1, 0)]);
+    expect(tester.renderObject(marks), paints..path());
+    expect(tester.renderObject(marks), isNot(paints..circle()));
+    await show([note(1, 4), note(1, 5)]);
+    expect(tester.renderObject(marks), paints..path()..circle(radius: 2.8)..path());
+    expect(tester.renderObject(marks), isNot(paints..circle()..circle()));
+    await show([note(1, 4), note(2, 8)]);
+    expect(tester.renderObject(marks), paints..circle()..path()..circle()..path());
+  });
+
   testWidgets('the hint outlines the note, connects to the glyph and magnifies a short link',
       (tester) async {
     await openSpread(tester);
@@ -959,10 +979,11 @@ void main() {
     expect(tester.renderObject(paint), paints..path());
     expect(tester.renderObject(paint), isNot(paints..line()));
     await tester.pump(const Duration(milliseconds: 450));
-    expect(tester.renderObject(paint), paints..rrect()..line()..circle());
+    expect(tester.renderObject(paint), paints..rrect()..circle(radius: 3.4)..path()..circle());
     expect(tester.renderObject(paint), isNot(paints..paragraph()));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..circle(style: PaintingStyle.stroke)
+    expect(tester.renderObject(paint), paints..circle(radius: 3.4)..path()
+        ..circle(x: glyph.bottomCenter.dx, y: glyph.bottomCenter.dy, style: PaintingStyle.stroke)
         ..rrect(style: PaintingStyle.fill)..paragraph());
     await tester.pump(const Duration(milliseconds: 1000));
     expect(tester.widget<Opacity>(find.descendant(of: hint, matching: find.byType(Opacity))).opacity,
