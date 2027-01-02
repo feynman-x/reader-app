@@ -7,12 +7,38 @@ import 'layout.dart';
 import 'note_background.dart';
 import 'text_selection.dart';
 
-typedef _Group = ({List<Trace> traces, Rect bounds, _Target target});
+typedef _Group = ({List<Trace> traces, Rect bounds, BookPage page, _Target target});
 
 typedef _Target = ({BookLine line, int glyph, Anchor? end});
 
 class AnchorEditor extends ChangeNotifier {
   BookPage? _page;
+  Map<BookPage, List<Trace>> _pages = const {};
+
+  void setPages(Map<BookPage, List<Trace>> pages) => _pages = pages;
+
+  BookPage? _facing(BookPage page) => _pages.length == 2
+      ? (_pages.keys.first == page ? _pages.keys.last : _pages.keys.first) : null;
+
+  BookPage _source(BookPage page, Stroke stroke) => stroke.opposite ? _facing(page) ?? page : page;
+  BookPage get _anchorPage => _source(_page!, _selected.first.stroke);
+  double _x(BookPage page) => _pages.length == 2 && page == _pages.keys.last
+      ? page.size.width + BookPage.spreadGap : 0;
+  Offset _offset(BookPage page) => Offset(_x(page) - _x(_page!), 0);
+  Offset get _anchorOffset => _offset(_anchorPage);
+
+  // Keep the pointer in the note's coordinates when grabbing its facing anchor.
+  BookPage inputPage(BookPage page, Offset point) {
+    if (!hasSelection || page == _page || page != _anchorPage) return page;
+    final range = _range(_target!);
+    if ((_connector(_target!, range) - point).distance <= 14 ||
+        range.boxes.any((box) => box.inflate(5).contains(point)) ||
+        range.grab(point, stylus: true)) {
+      return _page!;
+    }
+    return page;
+  }
+
   final _selected = <Trace>{};
   bool get hasSelection => _selected.isNotEmpty;
   bool isSelected(Trace trace) => _selected.contains(trace);
@@ -33,6 +59,7 @@ class AnchorEditor extends ChangeNotifier {
   static Rect _boundsOf(Iterable<Trace> traces) =>
       traces.map((t) => t.bounds.inflate(t.stroke.width / 2)).reduce((a, b) => a.expandToInclude(b));
   Rect get _bounds => _selected.map((t) => t.bounds).reduce((a, b) => a.expandToInclude(b));
+  Rect get _dragBounds => _bounds.inflate(_selected.map((t) => t.stroke.width).reduce(math.max) * .75);
   Rect get _frame {
     final box = _bounds;
     return box.inflate(5).expandToInclude(Rect.fromCenter(center: box.center, width: 22, height: 22));
@@ -71,7 +98,7 @@ class AnchorEditor extends ChangeNotifier {
   }
 
   _Target? _textAt(Offset point) {
-    final page = _page!;
+    final page = _anchorPage;
     if (!(Offset.zero & page.size).contains(point)) return null;
     final line = page.nearestLine(point);
     if (line.paragraph == null || !line.box.contains(point)) return null;
@@ -82,23 +109,30 @@ class AnchorEditor extends ChangeNotifier {
 
   void _prepareMerge(List<Trace> traces) {
     final key = _selected.first.stroke.groupKey;
-    if (_selected.any((t) => t.stroke.groupKey != key)) return;
+    if (_selected.any((t) => t.stroke.groupKey != key) ||
+        traces.any((t) => t.stroke.groupKey == key && !_selected.contains(t))) {
+      return;
+    }
+    _collectCandidates(_page!, traces);
+    final facing = _facing(_page!);
+    if (facing != null) _collectCandidates(facing, _pages[facing]!);
+  }
+
+  void _collectCandidates(BookPage page, List<Trace> traces) {
+    final key = _selected.first.stroke.groupKey;
     final groups = <(Anchor, int, int?), List<Trace>>{};
     for (final trace in traces) {
       final stroke = trace.stroke;
       if (stroke.marker || stroke.rangeEnd != null) continue;
-      if (stroke.groupKey == key) {
-        if (!_selected.contains(trace)) return;
-        continue;
-      }
+      if (stroke.groupKey == key) continue;
       (groups[stroke.groupKey] ??= []).add(trace);
     }
     for (final group in groups.values) {
       final anchor = group.first.stroke.anchor;
-      final line = _page!.lines.where((l) => l.contains(anchor)).firstOrNull;
+      final line = _source(page, group.first.stroke).lines.where((l) => l.contains(anchor)).firstOrNull;
       if (line?.paragraph == null) continue;
-      final bounds = _boundsOf(group);
-      _candidates.add((traces: group, bounds: bounds,
+      final bounds = _boundsOf(group).shift(_offset(page));
+      _candidates.add((traces: group, bounds: bounds, page: page,
           target: (line: line!, glyph: anchor.offset, end: group.first.stroke.anchorEnd)));
     }
   }
@@ -127,13 +161,22 @@ class AnchorEditor extends ChangeNotifier {
     return best;
   }
 
+  BookPage get _destination {
+    final other = _facing(_page!);
+    if (other == null) return _page!;
+    final center = _bounds.center.dx + _shift.dx - _page!.size.width / 2;
+    return (center - _offset(other).dx).abs() < center.abs() ? other : _page!;
+  }
+
   void _previewMerge() {
-    _merge = mergeCandidate(_boundsOf(_selected).shift(_shift), _candidates, (group) => group.bounds);
+    final destination = _destination;
+    _merge = mergeCandidate(_boundsOf(_selected).shift(_shift), _candidates, (group) => group.bounds,
+        eligible: (group) => group.page == destination);
     mergeTarget.value = _merge?.traces.first.stroke;
   }
 
   PageSelection _range(_Target target) =>
-      PageSelection.forNote(_page!, target.line, target.glyph, target.end);
+      PageSelection.forNote(_anchorPage, target.line, target.glyph, target.end);
 
   static Offset _connector(_Target target, PageSelection range) {
     if (target.end == null) return _box(target).bottomCenter;
@@ -152,14 +195,15 @@ class AnchorEditor extends ChangeNotifier {
     if (!_dragging && moving.value.isEmpty) {
       if (delta.distance < 4) return;
       final range = _range(_target!);
-      final distance = (_connector(_target!, range) - _start!).distance;
-      if (distance > 7 && range.grab(_start!, stylus: true)) {
+      final local = _start! - _anchorOffset;
+      final distance = (_connector(_target!, range) - local).distance;
+      if (distance > 7 && range.grab(local, stylus: true)) {
         _resize = range;
         _dragging = true;
       } else if (distance > 7 && _frame.contains(_start!)) {
         _prepareMerge(traces);
         moving.value = _selected;
-      } else if (distance <= 14 || range.boxes.any((box) => box.inflate(5).contains(_start!))) {
+      } else if (distance <= 14 || range.boxes.any((box) => box.inflate(5).contains(local))) {
         _dragging = true;
       } else {
         return;
@@ -167,9 +211,11 @@ class AnchorEditor extends ChangeNotifier {
     }
     if (moving.value.isNotEmpty) {
       // Leave room for round stroke caps, even at maximum pressure.
-      final box = _bounds.inflate(_selected.map((t) => t.stroke.width).reduce(math.max) * .75);
+      final box = _dragBounds;
       final size = _page!.size;
-      _shift = Offset(delta.dx.clamp(math.min(0.0, -box.left), math.max(0.0, size.width - box.right)),
+      final left = -_x(_page!);
+      final right = left + size.width + (_pages.length == 2 ? size.width + BookPage.spreadGap : 0);
+      _shift = Offset(delta.dx.clamp(math.min(0.0, left - box.left), math.max(0.0, right - box.right)),
           delta.dy.clamp(math.min(0.0, -box.top), math.max(0.0, size.height - box.bottom)));
       if (_candidates.isNotEmpty) _previewMerge();
       notifyListeners();
@@ -177,18 +223,18 @@ class AnchorEditor extends ChangeNotifier {
     }
     final resize = _resize;
     if (resize != null) {
-      resize.move(point);
+      resize.move(point - _anchorOffset);
       _preview = (line: resize.firstLine, glyph: resize.firstOffset, end: resize.lastAnchor);
       notifyListeners();
       return;
     }
-    final preview = _textAt(point);
+    final preview = _textAt(point - _anchorOffset);
     if (preview == _preview) return;
     _preview = preview;
     notifyListeners();
   }
 
-  static Trace? hitTest(BookPage page, Offset point, List<Trace> traces) {
+  static Trace? hitTest(BookPage page, Offset point, List<Trace> traces, {BookPage? facing}) {
     Trace? hit;
     var distance = double.infinity;
     for (final trace in traces.reversed) {
@@ -196,7 +242,7 @@ class AnchorEditor extends ChangeNotifier {
       if (stroke.marker || stroke.rangeEnd != null) continue;
       final d = trace.distanceTo(point);
       if (d < distance && d < 7 + stroke.width / 2 &&
-          page.lines.any((l) => l.paragraph != null && l.contains(stroke.anchor))) {
+          (stroke.opposite ? facing ?? page : page).lines.any((l) => l.paragraph != null && l.contains(stroke.anchor))) {
         hit = trace;
         distance = d;
       }
@@ -205,7 +251,7 @@ class AnchorEditor extends ChangeNotifier {
   }
 
   void _tap(Offset point, List<Trace> traces) {
-    final hit = hitTest(_page!, point, traces);
+    final hit = hitTest(_page!, point, traces, facing: _facing(_page!));
     if (hit == null) return clear();
     if (_selected.isEmpty) return selectGroup(_page!, traces, hit.stroke);
     if (!_selected.remove(hit)) _selected.add(hit);
@@ -231,6 +277,7 @@ class AnchorEditor extends ChangeNotifier {
     }
     // Reserve room for nearby anchor grips and the magnified glyph.
     final frame = _frame;
+    if (_page != _anchorPage) return frame;
     final target = _target!;
     final range = _range(target);
     final glyph = _box(target);
@@ -258,7 +305,7 @@ class AnchorEditor extends ChangeNotifier {
 
   void _showTarget() {
     final anchor = _selected.first.stroke.anchor;
-    _target = (line: _page!.lines.firstWhere((l) => l.contains(anchor)), glyph: anchor.offset,
+    _target = (line: _anchorPage.lines.firstWhere((l) => l.contains(anchor)), glyph: anchor.offset,
         end: _selected.first.stroke.anchorEnd);
     notifyListeners();
   }
@@ -269,20 +316,29 @@ class AnchorEditor extends ChangeNotifier {
     final start = _start!;
     _start = null;
     if (moving.value.isNotEmpty) {
-      final delta = _shift;
+      final destination = _destination;
+      final offset = _offset(destination);
+      final box = _dragBounds;
+      // Snap a group straddling the gutter wholly onto the chosen page.
+      final dx = (_shift.dx - offset.dx).clamp(math.min(0.0, -box.left),
+          math.max(0.0, destination.size.width - box.right));
+      final delta = Offset(dx.toDouble(), _shift.dy);
       final merge = _merge;
       _endMerge();
       moving.value = const {};
       _shift = Offset.zero;
-      if (delta == Offset.zero) {
+      if (delta == Offset.zero && destination == _page) {
         notifyListeners();
         return null;
       }
+      final crossed = destination != _page;
+      final origin = _page!;
+      _page = destination;
       if (merge != null) {
         final style = merge.traces.first.stroke.background ?? background;
         final source = _selected.toSet();
         _selected.addAll(merge.traces);
-        final box = _boundsOf(source).shift(delta).expandToInclude(merge.bounds);
+        final box = _boundsOf(source).shift(delta).expandToInclude(merge.bounds.shift(-offset));
         final margin = box.right <= _page!.margin ? -1 : box.left >= _page!.rightEdge ? 1 : 0;
         final id = merge.traces.first.stroke.group ?? DateTime.now().microsecondsSinceEpoch;
         _target = merge.target;
@@ -290,14 +346,26 @@ class AnchorEditor extends ChangeNotifier {
           final moved = source.contains(trace) ? Trace(trace.stroke, [
             for (final s in trace.samples) (point: s.point + delta, pressure: s.pressure),
           ]) : trace;
-          return Trace(moved.reanchor(_page!, merge.target.line, merge.target.glyph, margin, id,
-              anchorEnd: merge.target.end).withBackground(style),
+          final target = merge.traces.first.stroke;
+          return Trace(moved.reanchor(_source(destination, target), merge.target.line, merge.target.glyph, margin, id,
+              anchorEnd: merge.target.end, opposite: target.opposite).withBackground(style),
               moved.samples);
         });
       }
-      final box = _bounds.shift(delta);
-      final margin = box.right <= _page!.margin ? -1 : box.left >= _page!.rightEdge ? 1 : 0;
-      return _replace(strokes, (trace) => trace.moved(_page!, delta, margin));
+      final moved = _bounds.shift(delta);
+      final margin = moved.right <= destination.margin ? -1 : moved.left >= destination.rightEdge ? 1 : 0;
+      final split = <(Anchor, int, int?), int>{};
+      if (crossed) {
+        final keys = _selected.map((t) => t.stroke.groupKey).toSet();
+        for (final trace in traces) {
+          final key = trace.stroke.groupKey;
+          if (keys.contains(key) && !_selected.contains(trace)) {
+            split.putIfAbsent(key, () => DateTime.now().microsecondsSinceEpoch + split.length);
+          }
+        }
+      }
+      return _replace(strokes, (trace) => trace.moved(_source(origin, trace.stroke), delta, margin,
+          opposite: crossed ? !trace.stroke.opposite : trace.stroke.opposite, group: split[trace.stroke.groupKey]));
     }
     if (!_dragging) {
       if (handleTap && (point - start).distance < 7) _tap(start, traces);
@@ -319,7 +387,8 @@ class AnchorEditor extends ChangeNotifier {
     _target = target;
     final style = background;
     return _replace(strokes, (t) => Trace(
-        t.reanchor(_page!, target.line, target.glyph, margin, group, anchorEnd: target.end).withBackground(style), t.samples));
+        t.reanchor(_anchorPage, target.line, target.glyph, margin, group,
+            anchorEnd: target.end, opposite: _selected.first.stroke.opposite).withBackground(style), t.samples));
   }
 
   List<Stroke> _replace(List<Stroke> strokes, Trace Function(Trace) change) {
@@ -331,14 +400,15 @@ class AnchorEditor extends ChangeNotifier {
 
   // Follow a selection across reflow only while all its strokes are still together.
   void sync(Map<BookPage, List<Trace>> pages) {
+    setPages(pages);
     if (_start != null || _selected.isEmpty) return clear();
     final strokes = _selected.map((t) => t.stroke).toList();
     final anchor = strokes.first.anchor;
     for (final entry in pages.entries) {
-      final line = entry.key.lines.where((l) => l.contains(anchor)).firstOrNull;
+      final line = _source(entry.key, strokes.first).lines.where((l) => l.contains(anchor)).firstOrNull;
       if (line == null) continue;
       final traces = {for (final trace in entry.value) trace.stroke: trace};
-      if (!strokes.every(traces.containsKey)) break;
+      if (!strokes.every(traces.containsKey)) continue;
       _page = entry.key;
       _target = (line: line, glyph: anchor.offset, end: strokes.first.anchorEnd);
       _selected..clear()..addAll(strokes.map((s) => traces[s]!));
@@ -419,11 +489,11 @@ void paintAnchorMark(Canvas canvas, PageSelection range, Color color) {
 
 // Start at the note so the hint can reveal the curve towards the text.
 void paintNoteLink(Canvas canvas, BookPage page, PageSelection range, Rect note, Color color,
-    {double progress = 1, bool active = false}) {
+    {double progress = 1, bool active = false, Rect? spread}) {
   final rows = range.boxes.toList();
   final row = rows.reduce((a, b) =>
       (a.center - note.center).distanceSquared <= (b.center - note.center).distanceSquared ? a : b);
-  final safe = (Offset.zero & page.size).deflate(6);
+  final safe = (spread ?? (Offset.zero & page.size)).deflate(6);
   double x(double value) => value.clamp(safe.left, safe.right);
   double y(double value) => value.clamp(safe.top, safe.bottom);
   final close = row.inflate(16).overlaps(note);
@@ -501,16 +571,27 @@ class AnchorPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (editor._page != page || editor._selected.isEmpty) return;
     final merge = editor._merge;
+    final source = merge == null ? editor._anchorPage : editor._source(merge.page, merge.traces.first.stroke);
+    final x = editor._x(source);
+    canvas.save();
+    canvas.translate(x, 0);
+    _paint(canvas, source, (Offset.zero & size).translate(-x, 0), merge);
+    canvas.restore();
+  }
+
+  void _paint(Canvas canvas, BookPage source, Rect spread, _Group? merge) {
+    final size = source.size;
+    final offset = -editor._offset(source);
     final target = merge?.target ?? editor._preview ?? editor._target!;
     final glyph = AnchorEditor._box(target);
-    final range = editor._range(target);
+    final range = PageSelection.forNote(source, target.line, target.glyph, target.end);
     final handle = AnchorEditor._connector(target, range);
-    var box = editor._frame.shift(editor._shift);
+    var box = editor._frame.shift(editor._shift + offset);
     final pen = Paint()..color = accent..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
     if (reveal == null) {
       canvas.save();
-      canvas.translate(editor._shift.dx, editor._shift.dy);
+      canvas.translate(editor._shift.dx + offset.dx, editor._shift.dy);
       if (editor.moving.value.isNotEmpty && editor.background != null && paper != null) {
         paintNoteBackground(canvas, AnchorEditor._boundsOf(editor._selected).inflate(6),
             editor.background!, paper!, accent);
@@ -527,7 +608,7 @@ class AnchorPainter extends CustomPainter {
       canvas.restore();
     }
     if (merge != null) {
-      final other = merge.bounds.inflate(5);
+      final other = merge.bounds.shift(offset).inflate(5);
       final combined = box.expandToInclude(other);
       box = Rect.lerp(box, combined, fusion)!;
       final incoming = Rect.lerp(other, combined, fusion)!;
@@ -550,8 +631,8 @@ class AnchorPainter extends CustomPainter {
     final near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
     final gap = (near - handle).distance;
     final link = const Interval(.28, .66, curve: Curves.easeInOut).transform(t);
-    final note = reveal == null ? box : AnchorEditor._boundsOf(editor._selected).inflate(5);
-    paintNoteLink(canvas, page, range, note, accent, progress: link, active: true);
+    final note = reveal == null ? box : AnchorEditor._boundsOf(editor._selected).shift(offset).inflate(5);
+    paintNoteLink(canvas, source, range, note, accent, progress: link, active: true, spread: spread);
     if (link < 1) return;
     final pulse = Curves.easeOut.transform(const Interval(.66, 1).transform(t));
     if (pulse < 1) {

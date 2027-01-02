@@ -236,6 +236,39 @@ void main() {
     expect(editor.mergeTarget.value, isNull);
   });
 
+  test('cross-page drops keep the group inside the page and merge only with the destination', () {
+    final pages = layout(const Size(380, 540)).pages;
+    final left = pages.first, right = pages[1];
+    final editor = AnchorEditor();
+    addTearDown(editor.dispose);
+    final a = left.lines.firstWhere((line) => line.paragraph != null);
+    final b = right.lines.firstWhere((line) => line.paragraph != null);
+    Stroke note(BookLine line, int id) => Stroke((block: line.block, offset: line.start),
+        null, Colors.green, 3, false, [sample(Offset.zero)], group: id);
+    final strokes = [note(a, 1), note(b, 2)];
+    const start = Offset(180, 330);
+    final from = [Trace(strokes.first, [sample(start), sample(start.translate(90, 0))])];
+    final to = [Trace(strokes.last, [sample(const Offset(210, 330))])];
+    editor.setPages({left: from, right: to});
+    editor.selectGroup(left, from, strokes.first);
+    editor.start(left, start);
+    final snapped = editor.finish(const Offset(350, 330), from, strokes)!;
+    final shown = visibleInk(snapped, right, facing: left).first;
+    expect(shown.stroke.opposite, isTrue);
+    expect(shown.stroke.anchor, strokes.first.anchor);
+    expect(shown.bounds.left, greaterThanOrEqualTo(0));
+    expect(shown.bounds.width, closeTo(90, .01));
+    editor.selectGroup(left, from, strokes.first);
+    editor.start(left, start);
+    const target = Offset(522, 330);
+    editor.move(target, from);
+    expect(editor.mergeTarget.value, strokes.last);
+    final merged = editor.finish(target, from, strokes)!;
+    expect(merged.map((s) => s.groupKey), everyElement(strokes.last.groupKey));
+    expect(merged.map((s) => s.opposite), everyElement(isFalse));
+    expect(visibleInk(merged, right, facing: left), hasLength(2));
+  });
+
   test('whole notes preview the largest overlap and merge at the destination anchor', () {
     final page = layout(const Size(1200, 540)).pages.first;
     final line = page.lines.firstWhere((l) => l.block == 2);
@@ -895,6 +928,85 @@ void main() {
     expect(reading.notes[0], hasLength(4));
     expect(reading.notes[0]!.map((s) => s.background), everyElement(NoteBackground.yellow));
   });
+
+  for (final fromRight in [false, true]) {
+    testWidgets('move a note across the spread and back, fromRight=$fromRight', (tester) async {
+      final reading = await openSpread(tester);
+      final printed = find.byType(PrintedPage);
+      final from = fromRight ? printed.last : printed.first;
+      final to = fromRight ? printed.first : printed.last;
+      final source = tester.widget<PrintedPage>(from).page;
+      final destination = tester.widget<PrintedPage>(to).page;
+      final origin = tester.getTopLeft(from);
+      final other = tester.getTopLeft(to);
+      final a = origin + source.lines[3].glyphBox(2).center;
+      final b = a.translate(110, 0);
+      final end = other + const Offset(290, 350);
+      for (final point in [a, b]) {
+        await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 250));
+      Future<void> select(Offset point) async {
+        await tester.tapAt(point);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.tapAt(point);
+        await tester.pump();
+        expect(find.byTooltip('淡黄便签'), findsOneWidget);
+      }
+      Future<void> move(Offset point, Offset target) async {
+        final drag = await tester.startGesture(point);
+        await drag.moveTo(Offset(600, target.dy));
+        await tester.pump();
+        await drag.moveTo(target);
+        await tester.pump();
+        await drag.up();
+        await tester.pumpAndSettle();
+      }
+      await select(b);
+      await tester.tap(find.byTooltip('淡黄便签'));
+      await tester.pump();
+      final before = reading.notes[0]!;
+      await move(b, end);
+      final moved = reading.notes[0]!;
+      expect(moved.map((s) => s.opposite), everyElement(isTrue));
+      expect(moved.map((s) => s.groupKey), everyElement(before.first.groupKey));
+      expect(moved.map((s) => s.background), everyElement(NoteBackground.yellow));
+      expect(visibleInk(moved, source, facing: destination), isEmpty);
+      final shown = visibleInk(moved, destination, facing: source);
+      expect(shown, hasLength(2));
+      expect((shown.last.bounds.center + other - end).distance, lessThan(.01));
+      expect(tester.getRect(to).contains(tester.getCenter(find.byTooltip('淡黄便签'))), isTrue);
+      await tester.tap(find.byTooltip('撤销'));
+      await tester.pumpAndSettle();
+      expect(reading.notes[0], same(before));
+      await tester.tap(find.byTooltip('重做'));
+      await tester.pumpAndSettle();
+      expect(reading.notes[0], same(moved));
+      tester.view.physicalSize = const Size(760, 1200);
+      await tester.pumpAndSettle();
+      final single = tester.widget<PrintedPage>(printed).page;
+      expect(visibleInk(moved, single), hasLength(2));
+      tester.view.physicalSize = const Size(1200, 760);
+      await tester.pumpAndSettle();
+      for (final dx in [14.0, 26.0]) {
+        await tester.tapAt(end.translate(dx, 0), kind: PointerDeviceKind.stylus);
+        await tester.pump();
+      }
+      final extended = reading.notes[0]!;
+      expect(extended, hasLength(4));
+      expect(extended.map((s) => s.groupKey), everyElement(before.first.groupKey));
+      expect(extended.map((s) => s.opposite), everyElement(isTrue));
+      expect(extended.map((s) => s.background), everyElement(NoteBackground.yellow));
+      await tester.pump(const Duration(milliseconds: 250));
+      await select(end);
+      await move(end, b);
+      final back = reading.notes[0]!;
+      expect(back.map((s) => s.opposite), everyElement(isFalse));
+      final restored = tester.widget<PrintedPage>(from).page;
+      expect((visibleInk(back, restored)[1].bounds.center + origin - b).distance, lessThan(.01));
+    });
+  }
 
   testWidgets('double tap moves the whole right-page group without adding ink or undo steps', (tester) async {
     final reading = await openSpread(tester);

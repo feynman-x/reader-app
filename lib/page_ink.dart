@@ -26,18 +26,21 @@ _Notes _visibleNotes(Iterable<Trace> traces) {
 // limits raster updates to the tiles touched by a new stroke.
 class _PageInk {
   final BookPage page;
+  final BookPage? facing;
+  BookPage source(Stroke stroke) => stroke.opposite ? facing ?? page : page;
   final List<Trace> traces;
   final notes = _Notes();
   final _adjusted = <(Anchor, int, int?)>{};
   final _tiles = <(int, int), _InkTile>{};
   int linkRevision = 0;
   bool hasBackground = false;
+  bool hasFacingNotes = false;
   (Anchor, int, int?)? activeNote;
   ui.Image? links;
   (double, Color)? linkStyle;
   (double, bool)? _style;
 
-  _PageInk(this.page, this.traces) {
+  _PageInk(this.page, this.traces, this.facing) {
     for (final trace in traces) {
       _index(trace);
     }
@@ -48,6 +51,7 @@ class _PageInk {
 
   void _index(Trace trace) {
     if (_includeNote(notes, trace)) {
+      if (facing != null && trace.stroke.opposite) hasFacingNotes = true;
       if (trace.stroke.background != null) hasBackground = true;
       linkRevision++;
       if (activeNote != trace.stroke.groupKey) {
@@ -72,7 +76,7 @@ class _PageInk {
   // A group shifted or scaled to fit the page needs a new projection.
   bool append(Stroke stroke) {
     if (_adjusted.contains(stroke.groupKey)) return false;
-    final trace = stroke.project(page).single;
+    final trace = stroke.project(source(stroke)).single;
     final box = trace.bounds;
     if (stroke.rangeEnd == null && (box.left < (stroke.margin > 0 ? page.rightEdge : 0) ||
         box.right > (stroke.margin < 0 ? page.margin : page.size.width) ||

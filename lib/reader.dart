@@ -434,7 +434,7 @@ class _ReaderState extends State<Reader> {
     const footer = 48.0;
     final spread = reading.landscapeSpread && MediaQuery.orientationOf(context) == Orientation.landscape;
     _columns = spread ? 2 : 1;
-    final pageWidth = spread ? (size.width - 12) / 2 : size.width;
+    final pageWidth = spread ? (size.width - BookPage.spreadGap) / 2 : size.width;
     final pageSize = Size(pageWidth, size.height);
     final key = (pageSize, spread, reading.serif, reading.font, reading.spacing, foreground, reading.chapter);
     if (key != _layoutKey) {

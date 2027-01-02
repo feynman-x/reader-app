@@ -74,8 +74,10 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
     _pages.clear();
     for (final page in [widget.page, ?widget.rightPage]) {
-      _pages[page] = _PageInk(page, visibleInk(_strokes, page));
+      final facing = page == widget.page ? widget.rightPage : widget.page;
+      _pages[page] = _PageInk(page, visibleInk(_strokes, page, facing: facing), facing);
     }
+    _editor.setPages(_pages.map((page, ink) => MapEntry(page, ink.traces)));
   }
 
   // More than one stroke can arrive before the reader rebuilds. Advance the
@@ -101,7 +103,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
     final box = boundsOf(samples).inflate(stroke.width / 2);
     final match = AnchorEditor.mergeCandidate(box, _pages[page]!.notes.values, (group) => group.$2,
         eligible: (group) => group.$1.groupKey != _lastStroke?.groupKey &&
-            page.lines.any((line) => line.paragraph != null && line.contains(group.$1.anchor)));
+            _pages[page]!.source(group.$1).lines.any((line) => line.paragraph != null && line.contains(group.$1.anchor)));
     return match?.$1;
   }
 
@@ -109,7 +111,8 @@ class _WritingSurfaceState extends State<WritingSurface> {
     final traces = _pages[page]!.traces;
     final previous = _lastStroke;
     var stroke = Stroke.capture(page, samples, widget.color, widget.width,
-        widget.tool == Tool.marker, traces, noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
+        widget.tool == Tool.marker, traces, facing: _pages[page]!.facing,
+        noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
     // Lock the first matching group so a later stroke cannot fuse two old notes.
     final target = _joined || stroke.marker || stroke.rangeEnd != null
         ? null : _nearbyNote(page, stroke, samples);
@@ -124,11 +127,12 @@ class _WritingSurfaceState extends State<WritingSurface> {
     final reanchor = target != null || continueOverImage || (previous != null && previous.margin != stroke.margin);
     if (reanchor) {
       final anchor = target ?? previous!;
-      final line = page.lines.firstWhere((l) => l.contains(anchor.anchor));
+      final source = _pages[page]!.source(anchor);
+      final line = source.lines.firstWhere((l) => l.contains(anchor.anchor));
       final margin = anchor.margin == stroke.margin ? stroke.margin : 0;
       final id = anchor.group ?? stroke.group ?? DateTime.now().microsecondsSinceEpoch;
-      Stroke attach(Trace trace) => trace.reanchor(page, line, anchor.anchor.offset, margin, id,
-          anchorEnd: anchor.anchorEnd).withBackground(anchor.background);
+      Stroke attach(Trace trace) => trace.reanchor(source, line, anchor.anchor.offset, margin, id,
+          anchorEnd: anchor.anchorEnd, opposite: anchor.opposite).withBackground(anchor.background);
       // Resuming an existing note normally changes only the new stroke.
       final movePrevious = previous != null && (target != null || anchor.margin != margin);
       final moveTarget = target != null && (anchor.margin != margin || anchor.group == null);
@@ -233,7 +237,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   bool _handleTap(BookPage page, Offset position) {
     final point = position - _origin;
     final ink = _pages[page]!;
-    final hit = AnchorEditor.hitTest(page, point, ink.near(point));
+    final hit = AnchorEditor.hitTest(page, point, ink.near(point), facing: ink.facing);
     if (hit == null) return false;
     final previous = _pendingTap;
     _cancelTap();
@@ -310,7 +314,15 @@ class _WritingSurfaceState extends State<WritingSurface> {
         }
         return;
       }
-      final page = _touchPage = _pageAt(e.localPosition);
+      var page = _pageAt(e.localPosition);
+      if (_editing && page != null) {
+        final input = _editor.inputPage(page, e.localPosition - _origin);
+        if (input != page) {
+          page = input;
+          _origin = Offset(page == widget.page ? 0 : context.size!.width - page.size.width, 0);
+        }
+      }
+      _touchPage = page;
       final tap = _pendingTap;
       if (tap != null) {
         _tapTimer?.cancel();
@@ -463,21 +475,6 @@ class _WritingSurfaceState extends State<WritingSurface> {
                     _ink, widget, page, _pages[page], _editing ? _editor : null,
                     View.of(context).devicePixelRatio))),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
-                if (_hintPage == page)
-                  RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
-                if (_editing && !widget.hidden)
-                  RepaintBoundary(child: ValueListenableBuilder(
-                    valueListenable: _editor.mergeTarget,
-                    builder: (context, target, _) => TweenAnimationBuilder<double>(
-                      key: ObjectKey(target),
-                      duration: target == null || MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero : const Duration(milliseconds: 220),
-                      tween: Tween(begin: 0, end: target == null ? 0 : 1),
-                      curve: Curves.easeOutCubic,
-                      builder: (_, t, _) => CustomPaint(painter: AnchorPainter(
-                          _editor, page, colors.primary, fusion: t, paper: colors.surface)),
-                    ),
-                  )),
               ],
             ))),
         ],
@@ -487,8 +484,30 @@ class _WritingSurfaceState extends State<WritingSurface> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
       TapRegion(onTapOutside: (_) => _cancelTap(), child: _surface()),
+      for (final page in _pages.keys) ...[
+        if (!widget.hidden && _pages[page]!.hasFacingNotes)
+          IgnorePointer(child: RepaintBoundary(child: CustomPaint(painter: _FacingLinks(
+              _pages[page]!, page == widget.page, _ink, _editing ? _editor : null,
+              Theme.of(context).colorScheme.primary)))),
+        if (_hintPage == page)
+          RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
+        if (_editing && !widget.hidden)
+          IgnorePointer(child: RepaintBoundary(child: ValueListenableBuilder(
+            valueListenable: _editor.mergeTarget,
+            builder: (context, target, _) => TweenAnimationBuilder<double>(
+              key: ObjectKey(target),
+              duration: target == null || MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero : const Duration(milliseconds: 220),
+              tween: Tween(begin: 0, end: target == null ? 0 : 1),
+              curve: Curves.easeOutCubic,
+              builder: (_, t, _) => CustomPaint(painter: AnchorPainter(
+                  _editor, page, colors.primary, fusion: t, paper: colors.surface)),
+            ),
+          ))),
+      ],
       // The floating toolbar can otherwise cover either selection handle or the menu.
       if (_selection == null && widget.toolbar != null) widget.toolbar!,
       if (_editing && !widget.hidden)
@@ -594,6 +613,45 @@ class _NotePapers extends CustomPainter {
   @override
   bool shouldRepaint(_NotePapers old) => old.saved != saved || old.revision != revision ||
       old.editor != editor || old.paper != paper || old.accent != accent;
+}
+
+// Page tiles stay clipped. Only links to the facing page span the gutter.
+class _FacingLinks extends CustomPainter {
+  final _PageInk saved;
+  final bool left;
+  final _LiveInk ink;
+  final AnchorEditor? editor;
+  final Color accent;
+  final int revision;
+
+  _FacingLinks(this.saved, this.left, this.ink, this.editor, this.accent)
+      : revision = saved.linkRevision, super(repaint: editor ?? ink.revision);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final page = saved.facing!;
+    final dx = size.width - page.size.width;
+    final origin = left ? dx : 0.0;
+    final offset = Offset(left ? -dx : dx, 0);
+    final notes = ink.erased.isEmpty && editor?.hasSelection != true ? saved.notes :
+        _visibleNotes(saved.traces.where((t) => !ink.erased.contains(t.stroke) && editor?.isSelected(t) != true));
+    canvas.save();
+    canvas.translate(origin, 0);
+    for (final (stroke, bounds) in notes.values) {
+      if (!stroke.opposite) continue;
+      final line = page.lines.where((l) => l.contains(stroke.anchor)).firstOrNull;
+      if (line?.paragraph == null) continue;
+      final range = PageSelection.forNote(page, line!, stroke.anchor.offset, stroke.anchorEnd);
+      paintAnchorMark(canvas, range, accent.withValues(alpha: .76));
+      paintNoteLink(canvas, page, range, bounds.shift(offset).inflate(5), accent.withValues(alpha: .48),
+          spread: (Offset.zero & size).translate(-origin, 0));
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_FacingLinks old) => saved != old.saved || revision != old.revision ||
+      editor != old.editor || accent != old.accent || left != old.left;
 }
 
 class _NoteLinks extends CustomPainter {

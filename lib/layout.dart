@@ -55,6 +55,7 @@ class BookLine {
 }
 
 class BookPage {
+  static const spreadGap = 12.0;
   final Size size;
   final double margin;
   final List<BookLine> lines = [];

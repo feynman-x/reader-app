@@ -32,13 +32,15 @@ void main() {
     final book = await library.read(importedBytes: source);
     final notes = [for (final style in NoteBackground.values)
       Stroke((block: 2, offset: 4), null, Colors.black, 2, false, dot.points,
-          group: style.index, background: style), stroke];
+          group: style.index, background: style, opposite: true), stroke];
     book.notes[0] = notes;
     await book.saveInk();
     final bytes = await (await book.exportCopy()).readAsBytes();
     final other = Library(await Directory('${base.path}/other').create());
     final imported = await other.read(importedBytes: bytes);
     expect(imported.notes[0]!.map((s) => s.background), [...NoteBackground.values, null]);
+    expect(imported.notes[0]!.map((s) => s.opposite), [true, true, true, true, false]);
+    expect(stroke.toJson(), isNot(contains('opposite')));
     expect(stroke.toJson(), isNot(contains('background')));
   });
 
