@@ -50,6 +50,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   Timer? _pause;
   BookPage? _notePage, _hintPage;
   Stroke? _lastStroke;
+  bool _joined = false;
 
   @override
   void initState() {
@@ -66,6 +67,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   void _endNote() {
     _pause?.cancel();
     _lastStroke = null;
+    _joined = false;
     _notePage = null;
     if (_hintPage != null) {
       _hintPage = null;
@@ -73,26 +75,66 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
   }
 
+  Stroke? _overlap(BookPage page, List<Trace> traces, Stroke stroke) {
+    final box = boundsOf(_ink.samples).inflate(stroke.width / 2);
+    final groups = <(Anchor, int, int?), (Stroke, Rect)>{};
+    for (final trace in traces) {
+      final other = trace.stroke;
+      if (other.marker || other.rangeEnd != null || other.groupKey == _lastStroke?.groupKey) continue;
+      final bounds = trace.bounds.inflate(other.width / 2);
+      final prior = groups[other.groupKey];
+      groups[other.groupKey] = prior == null ? (other, bounds) : (prior.$1, prior.$2.expandToInclude(bounds));
+    }
+    Stroke? best;
+    var area = 0.0;
+    for (final (other, bounds) in groups.values) {
+      final overlap = bounds.intersect(box);
+      if (!overlap.isEmpty && overlap.width * overlap.height > area &&
+          page.lines.any((line) => line.paragraph != null && line.contains(other.anchor))) {
+        best = other;
+        area = overlap.width * overlap.height;
+      }
+    }
+    return best;
+  }
+
   void _saveStroke() {
     final page = _ink.page!;
     final traces = _traces[page]!;
     final previous = _lastStroke;
-    final stroke = Stroke.capture(page, _ink.samples, widget.color, widget.width,
+    var stroke = Stroke.capture(page, _ink.samples, widget.color, widget.width,
         widget.tool == Tool.marker, traces, noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
-    if (stroke.group == null) {
+    // Lock the first matching group so a later stroke cannot fuse two old notes.
+    final target = _joined || stroke.marker || stroke.rangeEnd != null
+        ? null : _overlap(page, traces, stroke);
+    // A text note can be moved over an illustration.
+    final continueOverImage = _joined && stroke.group == null && !stroke.marker && stroke.rangeEnd == null;
+    if (stroke.group == null && target == null && !continueOverImage) {
       _endNote();
       widget.onEdit([...widget.strokes, stroke]);
       return;
     }
-    final next = [...widget.strokes, stroke];
-    // Once a margin note extends into the text, let the whole group use the page width.
-    if (previous != null && previous.margin != stroke.margin) {
-      final line = page.lines.firstWhere((l) => l.contains(stroke.anchor));
+    final next = [...widget.strokes];
+    if (target != null || continueOverImage || (previous != null && previous.margin != stroke.margin)) {
+      final anchor = target ?? previous!;
+      final line = page.lines.firstWhere((l) => l.contains(anchor.anchor));
+      final margin = anchor.margin == stroke.margin ? stroke.margin : 0;
+      final id = anchor.group ?? stroke.group ?? DateTime.now().microsecondsSinceEpoch;
+      Stroke attach(Trace trace) => trace.reanchor(page, line, anchor.anchor.offset, margin, id,
+          anchorEnd: anchor.anchorEnd);
       final visible = {for (final trace in traces) trace.stroke: trace};
-      for (var i = next.length - 2; i >= 0 && next[i].groupKey == previous.groupKey; i--) {
-        next[i] = visible[next[i]]!.reanchor(page, line, stroke.anchor.offset, 0, stroke.group!);
+      for (var i = 0; i < next.length; i++) {
+        final key = next[i].groupKey;
+        if ((key == previous?.groupKey && (target != null || anchor.margin != margin)) ||
+            (key == target?.groupKey && (anchor.margin != margin || anchor.group == null))) {
+          final trace = visible[next[i]];
+          if (trace != null && !trace.stroke.marker && trace.stroke.rangeEnd == null) next[i] = attach(trace);
+        }
       }
+      stroke = attach(Trace(stroke, _ink.samples));
+      _joined = _joined || target != null;
     }
+    next.add(stroke);
     _lastStroke = stroke;
     _notePage = page;
     widget.onEdit(next);
@@ -304,7 +346,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
             SizedBox(width: page.size.width, child: ClipRect(child: Stack(
               alignment: Alignment.topLeft, fit: StackFit.expand, children: [
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page,
-                    _traces[page], widget.tool == Tool.anchor ? _editor : null))),
+                    _traces[page], widget.tool == Tool.anchor ? _editor : null, Theme.of(context).colorScheme.primary))),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
                 if (_hintPage == page)
                   RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
@@ -408,7 +450,8 @@ class _InkPainter extends CustomPainter {
   final BookPage page;
   final List<Trace>? traces;
   final AnchorEditor? editor;
-  _InkPainter(this.ink, this.surface, this.page, [this.traces, this.editor])
+  final Color? accent;
+  _InkPainter(this.ink, this.surface, this.page, [this.traces, this.editor, this.accent])
       : super(repaint: traces == null ? ink : editor?.moving ?? ink.revision);
 
   @override
@@ -443,9 +486,17 @@ class _InkPainter extends CustomPainter {
     }
 
     if (traces != null) {
+      final marked = <(Anchor, Anchor?)>{};
       for (final trace in traces!) {
         final stroke = trace.stroke;
         if (!ink.erased.contains(stroke) && editor?.moving.value.contains(trace) != true) {
+          if (!stroke.marker && stroke.rangeEnd == null && marked.add((stroke.anchor, stroke.anchorEnd))) {
+            final line = page.lines.where((l) => l.contains(stroke.anchor)).firstOrNull;
+            if (line?.paragraph != null) {
+              final range = PageSelection.forNote(page, line!, stroke.anchor.offset, stroke.anchorEnd);
+              paintAnchorMark(canvas, range, accent!.withValues(alpha: .76));
+            }
+          }
           if (trace.highlightHeight case final height?) {
             final rect = Rect.fromCenter(center: trace.bounds.center,
                 width: trace.bounds.width, height: height);
@@ -469,6 +520,6 @@ class _InkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_InkPainter oldDelegate) => traces == null ||
-      traces != oldDelegate.traces || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
+      accent != oldDelegate.accent || traces != oldDelegate.traces || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
       surface.hidden != oldDelegate.surface.hidden;
 }

@@ -62,7 +62,8 @@ class Stroke {
           if (previous != null && previous.group == noteId) {
             final row = page.lines.firstWhere((l) => l.contains(previous.anchor));
             return Stroke._relative(page, row, previous.anchor.offset, samples, color,
-                width, false, previous.margin == margin ? margin : 0, null, noteId);
+                width, false, previous.margin == margin ? margin : 0, null, noteId,
+                anchorEnd: previous.anchorEnd);
           }
           final start = samples.first.point;
           final row = page.nearestLine(start);

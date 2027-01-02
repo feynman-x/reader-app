@@ -863,6 +863,39 @@ void main() {
     expect(reading.notes[0], same(after));
   });
 
+  testWidgets('overlap joins the entire writing session to the largest match only', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final origin = page.lines[4].glyphBox(2).center;
+    Future<void> write(double x, double y, [Offset? delta]) async {
+      final pen = await tester.startGesture(origin.translate(x, y), kind: PointerDeviceKind.stylus);
+      if (delta != null) await pen.moveBy(delta);
+      await pen.up();
+      await tester.pump();
+    }
+    await write(0, 0);
+    await write(60, 55);
+    final first = reading.notes[0]!.first;
+    await tester.pump(const Duration(seconds: 3));
+    await write(70, 0);
+    await write(120, 55);
+    final second = reading.notes[0]!.last;
+    expect(second.groupKey, isNot(first.groupKey));
+    await tester.pump(const Duration(seconds: 3));
+    await write(140, 20);
+    await write(30, 10, const Offset(50, 30));
+    await write(90, 20);
+    final notes = reading.notes[0]!;
+    expect(notes.skip(4).map((s) => s.groupKey), everyElement(first.groupKey));
+    expect(notes[2].groupKey, second.groupKey);
+    final expected = origin.translate(140, 20);
+    expect((notes[4].project(page).single.bounds.center - expected).distance, lessThan(.01));
+    await tester.pump(const Duration(seconds: 3));
+    await write(20, 20);
+    expect(reading.notes[0]!.last.groupKey, first.groupKey);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('two seconds after pen up a separated note shows its anchor and closes the group',
       (tester) async {
     final reading = await openSpread(tester);

@@ -344,6 +344,27 @@ class _AnchorHintState extends State<AnchorHint> with SingleTickerProviderStateM
   }
 }
 
+void paintAnchorMark(Canvas canvas, PageSelection range, Color color) {
+  final paint = Paint()..color = color;
+  for (final rect in range.boxes) {
+    final w = rect.width;
+    final h = rect.height;
+    final lift = math.min(h * .38, w * .35);
+    final path = Path()
+      ..moveTo(0, -lift)
+      ..cubicTo(0, 0, w * .22, -h * .06, w * .46, -h * .07)
+      ..cubicTo(w * .81, -h * .09, w * .94, -h * .12, w, -lift)
+      ..cubicTo(w * .96, -h * .06, w * .8, h * .035, w * .47, h * .065)
+      ..cubicTo(w * .17, h * .09, -h * .08, 0, 0, -lift)
+      ..close();
+    // A fine trailing bristle separates from the broad stroke.
+    path.moveTo(w * .07, -h * .045);
+    path.quadraticBezierTo(w * .2, h * .15, w * .66, h * .06);
+    path.quadraticBezierTo(w * .2, h * .19, w * .07, -h * .045);
+    canvas.drawPath(path.shift(rect.bottomLeft), paint);
+  }
+}
+
 class AnchorPainter extends CustomPainter {
   final AnchorEditor editor;
   final BookPage page;
@@ -415,11 +436,7 @@ class AnchorPainter extends CustomPainter {
         ..style = PaintingStyle.stroke..strokeWidth = 2
         ..color = accent.withValues(alpha: .6 * (1 - pulse)));
     }
-    for (final rect in target.end == null ? [glyph] : range.boxes) {
-      final highlight = RRect.fromRectAndRadius(rect, const Radius.circular(4));
-      canvas.drawRRect(highlight, Paint()..color = accent.withValues(alpha: .18 + .22 * (1 - pulse)));
-      canvas.drawRRect(highlight, pen);
-    }
+    paintAnchorMark(canvas, range, accent);
     if (reveal == null && merge == null && editor.moving.value.isEmpty) {
       for (final grip in [range.startHandle, range.endHandle]) {
         canvas.drawCircle(grip, 6, Paint()..color = Colors.white);
