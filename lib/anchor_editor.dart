@@ -13,6 +13,7 @@ typedef _Target = ({BookLine line, int glyph, Anchor? end});
 class AnchorEditor extends ChangeNotifier {
   BookPage? _page;
   final _selected = <Trace>{};
+  bool get hasSelection => _selected.isNotEmpty;
   bool isSelected(Trace trace) => _selected.contains(trace);
   _Target? _target, _preview;
   PageSelection? _resize;
@@ -185,7 +186,7 @@ class AnchorEditor extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _tap(Offset point, List<Trace> traces) {
+  static Trace? hitTest(BookPage page, Offset point, List<Trace> traces) {
     Trace? hit;
     var distance = double.infinity;
     for (final trace in traces.reversed) {
@@ -193,11 +194,16 @@ class AnchorEditor extends ChangeNotifier {
       if (stroke.marker || stroke.rangeEnd != null) continue;
       final d = trace.distanceTo(point);
       if (d < distance && d < 7 + stroke.width / 2 &&
-          _page!.lines.any((l) => l.paragraph != null && l.contains(stroke.anchor))) {
+          page.lines.any((l) => l.paragraph != null && l.contains(stroke.anchor))) {
         hit = trace;
         distance = d;
       }
     }
+    return hit;
+  }
+
+  void _tap(Offset point, List<Trace> traces) {
+    final hit = hitTest(_page!, point, traces);
     if (hit == null) return clear();
     if (_selected.isEmpty) return selectGroup(_page!, traces, hit.stroke);
     if (!_selected.remove(hit)) _selected.add(hit);
@@ -220,7 +226,7 @@ class AnchorEditor extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<Stroke>? finish(Offset point, List<Trace> traces, List<Stroke> strokes) {
+  List<Stroke>? finish(Offset point, List<Trace> traces, List<Stroke> strokes, {bool handleTap = true}) {
     if (_start == null) return null;
     move(point, traces);
     final start = _start!;
@@ -256,7 +262,7 @@ class AnchorEditor extends ChangeNotifier {
       return _replace(strokes, (trace) => trace.moved(_page!, delta, margin));
     }
     if (!_dragging) {
-      if ((point - start).distance < 7) _tap(start, traces);
+      if (handleTap && (point - start).distance < 7) _tap(start, traces);
       return null;
     }
     final target = _preview;

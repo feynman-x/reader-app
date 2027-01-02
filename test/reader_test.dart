@@ -819,6 +819,122 @@ void main() {
     expect(reading.notes[0], same(after));
   });
 
+  testWidgets('double tap moves the whole right-page group without adding ink or undo steps', (tester) async {
+    final reading = await openSpread(tester);
+    final printed = find.byType(PrintedPage).last;
+    final page = tester.widget<PrintedPage>(printed).page;
+    final origin = tester.getTopLeft(printed);
+    final a = origin + page.lines[3].glyphBox(2).center;
+    final b = a.translate(120, 0);
+    const pen = PointerDeviceKind.stylus;
+    for (final p in [a, b, b, b]) {
+      await tester.tapAt(p, kind: pen);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final before = reading.notes[0]!;
+    expect(before, hasLength(2));
+    expect(tester.widget<WritingSurface>(find.byType(WritingSurface)).tool, Tool.pen);
+    final drag = await tester.startGesture(b, kind: pen);
+    const delta = Offset(35, 65);
+    await drag.moveBy(delta);
+    await drag.up();
+    await tester.pump();
+    final after = reading.notes[0]!;
+    expect(after, hasLength(2));
+    for (final (i, trace) in visibleInk(after, page).indexed) {
+      expect(trace.stroke.groupKey, before[i].groupKey);
+      expect((origin + trace.bounds.center - [a, b][i] - delta).distance, lessThan(.01));
+    }
+    await tester.tapAt(b.translate(80, 170), kind: pen);
+    await tester.pump();
+    expect(reading.notes[0], same(after));
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(reading.notes[0], same(before));
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(reading.notes[0]!.single, same(before.first));
+    await tester.tapAt(b, kind: pen);
+    await tester.pump();
+    expect(reading.notes[0], hasLength(2));
+  });
+
+  testWidgets('double tap switches groups and a blank tap restores the previous brush', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final a = page.lines[3].glyphBox(2).center;
+    final b = a.translate(165, 30);
+    const pen = PointerDeviceKind.stylus;
+    await tester.tapAt(a, kind: pen);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tapAt(b, kind: pen);
+    await tester.pump();
+    await tester.tap(find.byTooltip('荧光笔'));
+    await tester.pump();
+    final before = reading.notes[0]!;
+    for (final p in [a, a, b, b]) {
+      await tester.tapAt(p, kind: pen);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(reading.notes[0], same(before));
+    final drag = await tester.startGesture(b, kind: pen);
+    await drag.moveBy(const Offset(40, 60));
+    await drag.up();
+    await tester.pump();
+    expect(reading.notes[0]!.first, same(before.first));
+    expect(reading.notes[0]!.last, isNot(same(before.last)));
+    await tester.tapAt(a.translate(100, 170), kind: pen);
+    await tester.pump();
+    await tester.tapAt(a.translate(100, 170), kind: pen);
+    await tester.pump();
+    expect(reading.notes[0], hasLength(3));
+    expect(reading.notes[0]!.last.marker, isTrue);
+  });
+
+  testWidgets('double tap checks the distance even on the same stroke', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final a = page.lines[3].glyphBox(2).center;
+    const pen = PointerDeviceKind.stylus;
+    final stroke = await tester.startGesture(a, kind: pen);
+    await stroke.moveBy(const Offset(0, 60));
+    await stroke.up();
+    await tester.pump();
+    await tester.tapAt(a, kind: pen);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(a.translate(0, 17), kind: pen);
+    await tester.pump(const Duration(milliseconds: 301));
+    final notes = reading.notes[0]!;
+    expect(notes, hasLength(3));
+    await tester.tapAt(a.translate(0, 30), kind: pen);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(a.translate(0, 46), kind: pen);
+    await tester.pump(const Duration(milliseconds: 301));
+    expect(reading.notes[0], same(notes));
+    expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is AnchorPainter), findsWidgets);
+  });
+
+  testWidgets('a single tap and a second pen drag over ink are kept as writing', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final a = page.lines[3].glyphBox(2).center;
+    const pen = PointerDeviceKind.stylus;
+    await tester.tapAt(a, kind: pen);
+    await tester.pump();
+    await tester.tapAt(a, kind: pen);
+    await tester.pump(const Duration(milliseconds: 301));
+    expect(reading.notes[0], hasLength(2));
+    await tester.tapAt(a, kind: pen);
+    await tester.pump(const Duration(milliseconds: 80));
+    final next = await tester.startGesture(a, kind: pen);
+    await next.moveBy(const Offset(5, 35));
+    await next.up();
+    await tester.pump();
+    expect(reading.notes[0], hasLength(4));
+    expect(reading.notes[0]!.last.points.length, greaterThan(1));
+  });
+
   testWidgets('dragging the selected frame moves the right-page note once and keeps its anchor',
       (tester) async {
     final reading = await openSpread(tester);
