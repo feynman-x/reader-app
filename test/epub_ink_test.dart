@@ -82,6 +82,89 @@ void main() {
     expect(await library.lastBook(), Library.sampleId);
   });
 
+  test('the first pen lift after opening 10,000 strokes writes only the new stroke', () async {
+    final data = packInk(source, parseEpub(source).id, {'0': List.filled(10000, stroke)});
+    final reading = await library.read(importedBytes: data);
+    reading.notes[0] = [...reading.notes[0]!, dot];
+    await reading.saveInk();
+    final log = File('${reading.directory.path}/ink-0.1.jsonl');
+    expect(await log.readAsString(), '${jsonEncode([10000, [dot]])}\n');
+    // Termination halfway through the next record must preserve every committed one.
+    await log.writeAsString('[10001,[{', mode: FileMode.append);
+    final restored = await library.read(id: reading.book.id);
+    expect(restored.notes[0], hasLength(10001));
+    expect(restored.notes[0]!.last.points, dot.points);
+    restored.notes[0] = [...restored.notes[0]!, stroke];
+    await restored.saveInk();
+    await restored.flushInk();
+    final reopened = await library.read(id: reading.book.id);
+    expect(reopened.notes[0], hasLength(10002));
+    expect(reopened.notes[0]!.last.points, stroke.points);
+  });
+
+  test('a pack seals only prior strokes and recovery can safely replay an already packed log', () async {
+    final reading = await library.read(importedBytes: source);
+    reading.notes[0] = [stroke];
+    await reading.saveInk();
+    reading.notes[0] = [stroke, stroke];
+    await reading.saveInk();
+    final log = File('${reading.directory.path}/ink-0.1.jsonl');
+    final old = await log.readAsString();
+    final packing = reading.flushInk();
+    reading.notes[0] = [stroke, stroke, dot];
+    await reading.saveInk();
+    await packing;
+    final archive = ZipDecoder().decodeBytes(await reading.epub.readAsBytes());
+    expect(readPacket(archive)!.chapters['0'], hasLength(2));
+    expect(await log.exists(), isFalse);
+    // Simulate termination after replacing the EPUB, before deleting the old log.
+    await log.writeAsString(old);
+    final restored = await library.read(id: reading.book.id);
+    expect(jsonEncode(restored.notes[0]), jsonEncode([stroke, stroke, dot]));
+    restored.notes[0] = [dot];
+    final undo = restored.saveInk();
+    restored.notes[0] = [dot, stroke];
+    final next = restored.saveInk();
+    await Future.wait([undo, next]);
+    final reopened = await library.read(id: reading.book.id);
+    expect(jsonEncode(reopened.notes[0]), jsonEncode([dot, stroke]));
+    final exported = await (await reopened.exportCopy()).readAsBytes();
+    final merged = await library.read(importedBytes: exported);
+    expect(jsonEncode(merged.notes[0]), jsonEncode([dot, stroke]));
+  });
+
+  test('a broken committed record is rejected without overwriting the EPUB', () async {
+    final reading = await library.read(importedBytes: source);
+    reading.notes[0] = [stroke];
+    await reading.saveInk();
+    final log = File('${reading.directory.path}/ink-0.1.jsonl');
+    await log.writeAsString('[2,[]]\n', mode: FileMode.append);
+    await expectLater(reading.flushInk(), throwsFormatException);
+    await expectLater(library.read(id: reading.book.id), throwsFormatException);
+    expect(await reading.epub.readAsBytes(), source);
+    expect(await log.exists(), isTrue);
+  });
+
+  test('packing rejects missing, shortened or changed logs even with the same stroke count', () async {
+    final original = packInk(source, parseEpub(source).id, {'0': [stroke]});
+    final reading = await library.read(importedBytes: original);
+    reading.notes[0] = [dot];
+    await reading.saveInk();
+    final log = File('${reading.directory.path}/ink-0.1.jsonl');
+    final saved = await log.readAsString();
+    await log.delete();
+    await expectLater(reading.flushInk(), throwsFormatException);
+    for (final damaged in [saved.trimRight(), '[0,[{}]]\n', '${jsonEncode([0, [stroke]])}\n']) {
+      await log.writeAsString(damaged);
+      await expectLater(reading.flushInk(), throwsFormatException);
+      expect(await log.readAsString(), damaged);
+      expect(await reading.epub.readAsBytes(), original);
+    }
+    await log.writeAsString(saved);
+    await reading.flushInk();
+    expect((await library.read(id: reading.book.id)).notes[0]!.single.points, dot.points);
+  });
+
   test('invalid annotation data is rejected before changing a local book', () async {
     final reading = await library.read(importedBytes: source);
     final bad = packInk(source, reading.book.id, {'999': [stroke]});

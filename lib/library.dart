@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart' show getCrc32;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -50,33 +51,64 @@ class Reading {
     'progress': progress, 'section': book.chapters[chapter].title,
   });
 
-  int _revision = 0, _packed = 0;
+  int _revision = 0, _packed = 0, _generation = 1;
+  final _staged = <int, List<Stroke>>{};
+  // Keep one rolling CRC per unmerged file, including records recovered on open.
+  final _checksums = <_LogKey, int>{};
   File get epub => File('${directory.path}/book.epub');
 
   Future<void> saveInk() => _stage(chapter);
 
   Future<void> _stage(int index) {
     _revision++;
-    return _write('${directory.path}/ink-$index.json', notes[index]);
+    final generation = _generation;
+    final value = notes[index]!;
+    return _enqueue(() => _saveChapter(index, value, generation));
+  }
+
+  Future<void> _saveChapter(int index, List<Stroke> value, int generation) async {
+    // A failed append can leave a partial line. Replace it on the next save.
+    final previous = _staged.remove(index);
+    final append = previous != null && _extends(value, previous);
+    final delta = append ? value.sublist(previous.length) : value;
+    final key = (generation: generation, chapter: '$index');
+    final record = (start: value.length - delta.length, delta: delta,
+        crc: append ? _checksums[key] ?? 0 : 0);
+    final (bytes, crc) = delta.length > 1 ? await compute(_encodeRecord, record) : _encodeRecord(record);
+    final path = '${directory.path}/ink-$index.$generation.jsonl';
+    if (append) {
+      await File(path).writeAsBytes(bytes, mode: FileMode.append, flush: true);
+    } else {
+      await _replace(path, bytes);
+    }
+    _checksums[key] = crc;
+    _staged[index] = value;
   }
 
   Future<void> flushInk() {
     if (_revision == _packed) return _pending;
     final revision = _revision;
-    final chapters = <String, Object>{
-      for (final entry in notes.entries)
-        if (entry.value.isNotEmpty) '${entry.key}': entry.value,
-    };
-    return _enqueue(() async {
-      if (revision <= _packed) return;
-      await compute(updateBook, (path: epub.path, sourceId: book.id, edition: book.edition, chapters: chapters));
-      // Sidecars also recover edits if the app was killed during repacking.
-      for (final index in notes.keys.toList()) {
-        final cache = File('${directory.path}/ink-$index.json');
-        if (await cache.exists()) await cache.delete();
+    // Seal these files for the packer. Later strokes are durable independently
+    // of the time it takes to compress and verify the EPUB.
+    final generation = _generation++;
+    final snapshot = Map.of(notes);
+    final saved = _enqueue(() async {
+      for (final entry in snapshot.entries) {
+        if (_staged[entry.key] != entry.value) {
+          await _saveChapter(entry.key, entry.value, generation);
+        }
       }
+    });
+    final future = Future.wait([_packing, saved]).then((_) async {
+      if (revision <= _packed) return;
+      final checksums = Map.of(_checksums)..removeWhere((key, _) => key.generation > generation);
+      await compute(_pack, (path: epub.path, sourceId: book.id, edition: book.edition,
+          generation: generation, checksums: checksums));
+      _checksums.removeWhere((key, _) => key.generation <= generation);
       _packed = revision;
     });
+    _packing = future.catchError((Object _) {});
+    return future;
   }
 
   Future<File> exportCopy() async {
@@ -85,21 +117,34 @@ class Reading {
   }
 }
 
+(Uint8List, int) _encodeRecord(({int start, List<Stroke> delta, int crc}) record) {
+  final bytes = utf8.encode('${jsonEncode([record.start, record.delta])}\n');
+  return (bytes, getCrc32(bytes, record.crc));
+}
+
+bool _extends(List<Stroke> strokes, List<Stroke> previous) {
+  if (strokes is StrokeSnapshot && strokes.extendsSnapshot(previous)) return true;
+  if (strokes.length <= previous.length) return false;
+  for (var i = 0; i < previous.length; i++) {
+    if (!identical(strokes[i], previous[i])) return false;
+  }
+  return true;
+}
+
 // Serialize replacements so an older save can never overwrite a newer one.
-Future<void> _pending = Future.value();
+Future<void> _pending = Future.value(), _packing = Future.value();
 Future<void> _enqueue(Future<void> Function() task) {
   final future = _pending.then((_) => task());
   _pending = future.catchError((Object _) {});
   return future;
 }
 
-Future<void> _write(String path, Object? value) {
-  return _enqueue(() async {
-    final temp = File('$path.tmp');
-    final data = value is List<Stroke> ? await compute(jsonEncode, value) : jsonEncode(value);
-    await temp.writeAsString(data, flush: true);
-    await temp.rename(path);
-  });
+Future<void> _write(String path, Object? value) => _enqueue(() => _replace(path, utf8.encode(jsonEncode(value))));
+
+Future<void> _replace(String path, Uint8List data) async {
+  final temp = File('$path.tmp');
+  await temp.writeAsBytes(data, flush: true);
+  await temp.rename(path);
 }
 
 Future<Map> _read(String path) async {
@@ -127,7 +172,7 @@ class Library {
   }
 
   Future<List<Entry>> shelf() async {
-    await _pending;
+    await Future.wait([_pending, _packing]);
     final books = <Entry>[];
     final dates = <String, DateTime>{};
     await for (final dir in root.list()) {
@@ -146,8 +191,8 @@ class Library {
   }
 
   Future<Reading> read({String? id, Uint8List? importedBytes}) async {
-    await _pending;
-    final incoming = importedBytes == null ? null : await compute(_decode, importedBytes);
+    await Future.wait([_pending, _packing]);
+    final incoming = importedBytes == null ? null : await compute(_decode, (importedBytes, null));
     if (incoming != null) {
       id = incoming.book.id;
       if (await Directory('${root.path}/$sampleId').exists() &&
@@ -162,7 +207,7 @@ class Library {
     final useIncoming = !exists && id != sampleId;
     final bytes = exists ? await file.readAsBytes() : useIncoming ? importedBytes : await _sampleBytes();
     if (bytes == null) throw const FormatException('本地书籍文件不存在');
-    final local = useIncoming ? incoming! : await compute(_decode, bytes);
+    final local = useIncoming ? incoming! : await compute(_decode, (bytes, dir.path));
     final book = local.book;
     if (incoming != null && incoming.book.edition != book.edition) {
       throw const FormatException('书籍内容与本地版本不符，未合并批注');
@@ -181,12 +226,10 @@ class Library {
     }
     final reading = Reading(book, dir, await _read('${dir.path}/position.json'));
     reading.notes.addAll(local.notes);
-    // Old versions and interrupted sessions may have newer chapter snapshots.
-    await for (final file in dir.list()) {
-      final match = RegExp(r'/ink-(\d+)\.json$').firstMatch(file.path);
-      if (match == null || file is! File) continue;
-      final index = int.parse(match[1]!);
-      reading.notes[index] = _decodeChapter(book, index, jsonDecode(await file.readAsString()));
+    reading._staged.addAll(local.notes);
+    if (local.checksums.isNotEmpty) {
+      reading._checksums.addAll(local.checksums);
+      reading._generation = local.checksums.keys.last.generation + 1;
       reading._revision++;
     }
     if (incoming != null && !useIncoming) {
@@ -207,15 +250,86 @@ class Library {
 Future<Uint8List> _sampleBytes() async =>
     (await rootBundle.load('assets/river.epub')).buffer.asUint8List();
 
-({Book book, Map<int, List<Stroke>> notes}) _decode(Uint8List bytes) {
+typedef _LogKey = ({int generation, String chapter});
+typedef _Checksums = Map<_LogKey, int>;
+
+({Book book, Map<int, List<Stroke>> notes, _Checksums checksums}) _decode((Uint8List, String?) input) {
+  final (bytes, directory) = input;
   InkPacket? packet;
   final book = parseEpub(bytes, onInk: (data) => packet = data);
+  final chapters = packet?.chapters ?? <String, dynamic>{};
+  final checksums = <_LogKey, int>{};
+  if (directory != null) _replay(Directory(directory), chapters, checksums);
   final notes = <int, List<Stroke>>{};
-  for (final entry in packet?.chapters.entries ?? const <MapEntry<String, dynamic>>[]) {
+  for (final entry in chapters.entries) {
     final index = int.tryParse(entry.key) ?? -1;
     notes[index] = _decodeChapter(book, index, entry.value);
   }
-  return (book: book, notes: notes);
+  return (book: book, notes: notes, checksums: checksums);
+}
+
+typedef _Log = ({File file, String chapter, int generation});
+
+// Both recovery and packing run in a worker, including decoding the old sidecars.
+List<_Log> _replay(Directory directory, Map<String, dynamic> chapters, _Checksums checksums, {int? through}) {
+  if (!directory.existsSync()) return [];
+  final pattern = RegExp(r'/ink-(\d+)(?:\.json|\.(\d+)\.jsonl)$');
+  final files = <_Log>[];
+  for (final file in directory.listSync().whereType<File>()) {
+    final match = pattern.firstMatch(file.path);
+    if (match == null) continue;
+    final generation = int.parse(match[2] ?? '0');
+    if (through == null || generation <= through) {
+      files.add((file: file, chapter: match[1]!, generation: generation));
+    }
+  }
+  files.sort((a, b) => a.generation.compareTo(b.generation));
+  final edits = <String, (int, List<dynamic>)>{};
+  for (final log in files) {
+    final bytes = log.file.readAsBytesSync();
+    checksums[(generation: log.generation, chapter: log.chapter)] = getCrc32(bytes);
+    final text = utf8.decode(bytes);
+    if (log.generation == 0) {
+      final data = jsonDecode(text);
+      if (data is! List) throw const FormatException('批注记录不完整');
+      edits[log.chapter] = (0, data);
+      continue;
+    }
+    // A newline commits a record. Never append to a recovered, possibly torn file.
+    for (final line in LineSplitter.split(text, 0, text.lastIndexOf('\n') + 1)) {
+      if (jsonDecode(line) case [int start, List delta] when start >= 0) {
+        if (start == 0 || !edits.containsKey(log.chapter)) edits[log.chapter] = (start, []);
+        final (base, changes) = edits[log.chapter]!;
+        if (start != base + changes.length) throw const FormatException('批注记录不连续');
+        changes.addAll(delta);
+      } else {
+        throw const FormatException('批注记录不完整');
+      }
+    }
+  }
+  for (final entry in edits.entries) {
+    // The EPUB may already include these records if cleanup was interrupted.
+    final (start, changes) = entry.value;
+    final strokes = chapters[entry.key] ??= <dynamic>[];
+    if (strokes is! List || start > strokes.length) throw const FormatException('批注记录不完整');
+    strokes.length = start;
+    strokes.addAll(changes);
+  }
+  return files;
+}
+
+void _pack(({String path, String sourceId, String edition, int generation, _Checksums checksums}) job) {
+  late final List<_Log> logs;
+  editBook(job.path, job.sourceId, job.edition, (chapters) {
+    final checksums = <_LogKey, int>{};
+    logs = _replay(File(job.path).parent, chapters, checksums, through: job.generation);
+    if (!mapEquals(checksums, job.checksums)) throw const FormatException('批注记录缺失或损坏');
+    chapters.removeWhere((key, value) => (value as List).isEmpty);
+    return chapters;
+  });
+  for (final log in logs) {
+    log.file.deleteSync();
+  }
 }
 
 List<Stroke> _decodeChapter(Book book, int chapter, dynamic data) {

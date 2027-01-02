@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -157,6 +158,22 @@ class Stroke {
   );
 }
 
+// Each undo entry sees a fixed prefix. Only the latest entry can extend the
+// buffer, so writing after undo cannot change an earlier snapshot.
+final class StrokeSnapshot extends UnmodifiableListView<Stroke> {
+  final List<Stroke> _buffer;
+  StrokeSnapshot._(this._buffer) : super(_buffer.take(_buffer.length));
+
+  factory StrokeSnapshot.append(List<Stroke> previous, Stroke stroke) {
+    final buffer = previous is StrokeSnapshot && previous.length == previous._buffer.length
+        ? previous._buffer : [...previous];
+    return StrokeSnapshot._(buffer..add(stroke));
+  }
+
+  bool extendsSnapshot(List<Stroke> previous) => previous is StrokeSnapshot &&
+      identical(previous._buffer, _buffer) && previous.length < length;
+}
+
 class Trace {
   final Stroke stroke;
   final List<Sample> samples;
@@ -177,14 +194,12 @@ class Trace {
         stroke.width, false, margin, null, stroke.group, anchorEnd: stroke.anchorEnd), shifted);
   }
 
-  bool hit(Offset point) {
-    final radius = 9 + (highlightHeight ?? stroke.width) / 2;
-    return distanceTo(point, stopWithin: radius) < radius;
-  }
+  double get hitRadius => 9 + (highlightHeight ?? stroke.width) / 2;
+
+  bool hit(Offset point) => distanceTo(point, stopWithin: hitRadius) < hitRadius;
 
   double distanceTo(Offset point, {double stopWithin = 0}) {
-    final radius = 9 + (highlightHeight ?? stroke.width) / 2;
-    if (!bounds.inflate(radius).contains(point)) return double.infinity;
+    if (!bounds.inflate(hitRadius).contains(point)) return double.infinity;
     var distance = double.infinity;
     var a = samples.first.point;
     for (final sample in samples) {

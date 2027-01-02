@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_reader/anchor_editor.dart';
@@ -1077,6 +1078,19 @@ void main() {
     expect(reading.notes[0]!.single, same(first));
   });
 
+  test('writing after undo keeps both the old and the new stroke order', () {
+    Stroke dot(double x) => Stroke(beginning, null, Colors.black, 2, false, [sample(Offset(x, 0))]);
+    final a = dot(1), b = dot(2), c = dot(3);
+    final first = StrokeSnapshot.append([], a);
+    final second = StrokeSnapshot.append(first, b);
+    final branch = StrokeSnapshot.append(first, c);
+    expect(first, [a]);
+    expect(second, [a, b]);
+    expect(branch, [a, c]);
+    expect(second.extendsSnapshot(first), isTrue);
+    expect(branch.extendsSnapshot(second), isFalse);
+  });
+
   testWidgets('quick strokes survive when the next pen down precedes the frame', (tester) async {
     final reading = await openSpread(tester);
     final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
@@ -1092,6 +1106,96 @@ void main() {
     expect(notes, hasLength(3));
     expect(notes.last.groupKey, notes.first.groupKey);
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('10,000 strokes keep their groups through rapid writing, erasing and undo', (tester) async {
+    final reading = _SpreadReading();
+    final original = List.generate(10000, (i) {
+      final group = i ~/ 100;
+      final p = Offset(group % 10 * 1.3 + i % 10 * .02, group ~/ 10 * 1.3 + i % 100 ~/ 10 * .02);
+      return Stroke((block: 4, offset: 2), null, Colors.black, 2, false, [
+        sample(p), sample(p.translate(.1, .2)), sample(p.translate(.2, .1)),
+      ], group: group);
+    });
+    reading.notes[0] = original;
+    await tester.pumpWidget(MaterialApp(home: Reader(reading)));
+    final page = tester.widget<WritingSurface>(find.byType(WritingSurface)).page;
+    final first = original.first.project(page).single.samples.first.point;
+    final second = original[100].project(page).single.samples.first.point;
+    // Join the first note, then cross into the second before the next frame.
+    for (var i = 0; i < 8; i++) {
+      final start = i == 0 ? first : second.translate(i.toDouble(), 0);
+      final pen = await tester.startGesture(start, kind: PointerDeviceKind.stylus);
+      await pen.moveBy(const Offset(5, 7));
+      await pen.up();
+    }
+    await tester.pump();
+    final notes = reading.notes[0]!;
+    expect(notes, hasLength(10008));
+    expect(notes.take(10000), original);
+    expect(notes.skip(10000).map((s) => s.groupKey), everyElement(original.first.groupKey));
+    await tester.tapAt(first, kind: PointerDeviceKind.invertedStylus);
+    await tester.pump();
+    expect(reading.notes[0], [...original.skip(100), ...notes.skip(10001)]);
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(reading.notes[0], same(notes));
+    for (var i = 0; i < 2; i++) {
+      await tester.tapAt(first, kind: PointerDeviceKind.stylus);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(reading.notes[0], same(notes));
+    expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is AnchorPainter), findsWidgets);
+  });
+
+  testWidgets('cached ink preserves old and new strokes across tile edges and a cancelled erase', (tester) async {
+    tester.view.devicePixelRatio = 1.5;
+    tester.view.physicalSize = const Size(1200, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final page = layout(const Size(800, 600)).pages.first;
+    final line = page.lines.first;
+    final origin = line.glyphBox(line.start).center;
+    Sample at(double x, double y) => sample((Offset(x, y) - origin) / line.unit);
+    var strokes = [
+      for (var i = 0; i < 32; i++)
+        Stroke(page.start, null, Colors.black, 6, false,
+            [at(96, 140.0 + i * 2), at(288, 140.0 + i * 2)], group: 1),
+    ];
+    final key = GlobalKey();
+    Widget surface({bool night = false}) => RepaintBoundary(key: key, child: WritingSurface(
+      page: page, strokes: strokes, tool: Tool.pen, color: const Color(0xffff0000), width: 8,
+      hidden: false, night: night, onEdit: (value) => strokes = value, onTurn: (_) {}, onFocus: () {},
+    ));
+    Future<void> check(int oldColor) async {
+      final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final pixels = await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 1.5);
+        final bytes = await image.toByteData();
+        image.dispose();
+        return bytes!;
+      });
+      int pixel(int x, int y) => pixels!.getUint32((y * 1200 + x) * 4);
+      for (final x in [191, 192, 193, 383, 384, 385]) {
+        expect(pixel(x, 240), oldColor);
+      }
+      for (final x in [191, 192, 193]) {
+        expect(pixel(x, x + 192), 0xff0000ff);
+      }
+    }
+    await tester.pumpWidget(surface());
+    final pen = await tester.startGesture(const Offset(117, 245), kind: PointerDeviceKind.stylus);
+    await pen.moveTo(const Offset(139, 267));
+    await pen.up();
+    await tester.pumpWidget(surface());
+    await check(0x000000ff);
+    final eraser = await tester.startGesture(const Offset(128, 160), kind: PointerDeviceKind.invertedStylus);
+    await tester.pump();
+    await eraser.cancel();
+    await tester.pump();
+    await check(0x000000ff);
+    await tester.pumpWidget(surface(night: true));
+    await check(0xf5edd8ff);
   });
 
   testWidgets('erase and undo cover both old and recent strokes after a long note', (tester) async {

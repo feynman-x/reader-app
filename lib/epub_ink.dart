@@ -32,11 +32,17 @@ InkPacket? readPacket(Archive archive) {
   return (sourceId: data['sourceId'] as String, chapters: data['chapters'] as Map<String, dynamic>);
 }
 
+Uint8List packInk(Uint8List source, String sourceId, Map<String, Object> chapters) =>
+    _packInk(source, sourceId, (_) => chapters);
+
+typedef EditChapters = Map<String, dynamic> Function(Map<String, dynamic> chapters);
+
 // The inner files are copied unchanged. Only the app's own JSON is replaced.
-Uint8List packInk(Uint8List source, String sourceId, Map<String, Object> chapters) {
+Uint8List _packInk(Uint8List source, String sourceId, EditChapters edit) {
   final original = ZipDecoder().decodeBytes(source, throwOnError: true);
   final old = readPacket(original);
   if (old != null && old.sourceId != sourceId) throw const FormatException('书籍标识不匹配');
+  final chapters = edit(old?.chapters ?? {});
   final json = utf8.encode(jsonEncode({
     'format': _format, 'version': 1, 'sourceId': sourceId, 'chapters': chapters,
   }));
@@ -50,15 +56,18 @@ Uint8List packInk(Uint8List source, String sourceId, Map<String, Object> chapter
   return ZipEncoder().encodeBytes(result);
 }
 
+void updateBook(({String path, String sourceId, String edition, Map<String, Object> chapters}) job) =>
+    editBook(job.path, job.sourceId, job.edition, (_) => job.chapters);
+
 // Runs outside the UI isolate. Keep the previous EPUB until the new one verifies.
-void updateBook(({String path, String sourceId, String edition, Map<String, Object> chapters}) job) {
-  final file = File(job.path);
-  final temp = File('${job.path}.tmp');
+void editBook(String path, String sourceId, String edition, EditChapters edit) {
+  final file = File(path);
+  final temp = File('$path.tmp');
   try {
-    final bytes = packInk(file.readAsBytesSync(), job.sourceId, job.chapters);
+    final bytes = _packInk(file.readAsBytesSync(), sourceId, edit);
     temp.writeAsBytesSync(bytes, flush: true);
     final check = ZipDecoder().decodeBytes(temp.readAsBytesSync(), verify: true);
-    if (readPacket(check)?.sourceId != job.sourceId || editionOf(check) != job.edition) {
+    if (readPacket(check)?.sourceId != sourceId || editionOf(check) != edition) {
       throw const FormatException('批注写入校验失败');
     }
     temp.renameSync(file.path);

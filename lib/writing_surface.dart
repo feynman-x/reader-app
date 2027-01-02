@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +10,8 @@ import 'anchor_editor.dart';
 import 'ink.dart';
 import 'layout.dart';
 import 'text_selection.dart';
+
+part 'page_ink.dart';
 
 class WritingSurface extends StatefulWidget {
   const WritingSurface({
@@ -41,7 +43,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   final _editor = AnchorEditor();
   final _clock = Stopwatch()..start();
   late List<Stroke> _strokes;
-  late Map<BookPage, List<Trace>> _traces;
+  final _pages = <BookPage, _PageInk>{};
   Offset _origin = Offset.zero;
   int? _pen;
   PointerDownEvent? _finger;
@@ -68,32 +70,21 @@ class _WritingSurfaceState extends State<WritingSurface> {
   }
 
   void _project() {
-    _traces = {
-      for (final page in [widget.page, ?widget.rightPage]) page: visibleInk(_strokes, page),
-    };
+    for (final ink in _pages.values) {
+      ink.dispose();
+    }
+    _pages.clear();
+    for (final page in [widget.page, ?widget.rightPage]) {
+      _pages[page] = _PageInk(page, visibleInk(_strokes, page));
+    }
   }
 
   // More than one stroke can arrive before the reader rebuilds. Advance the
   // local snapshot immediately so the next pen event sees every completed edit.
-  void _commit(List<Stroke> next, {Stroke? appended}) {
+  void _commit(List<Stroke> next, {BookPage? appendedTo}) {
     _strokes = next;
-    if (appended == null || !_appendStroke(_notePage!, appended)) _project();
+    if (appendedTo == null || !_pages[appendedTo]!.append(next.last)) _project();
     widget.onEdit(next);
-  }
-
-  // A group shifted or scaled to fit the page needs a full projection.
-  bool _appendStroke(BookPage page, Stroke stroke) {
-    final traces = _traces[page]!;
-    if (traces.any((t) => t.adjustedToPage && t.stroke.groupKey == stroke.groupKey)) return false;
-    final trace = stroke.project(page).single;
-    final box = trace.bounds;
-    if (box.left < (stroke.margin > 0 ? page.rightEdge : 0) ||
-        box.right > (stroke.margin < 0 ? page.margin : page.size.width) ||
-        box.top < 0 || box.bottom > page.size.height) {
-      return false;
-    }
-    _traces[page] = [...traces, trace];
-    return true;
   }
 
   void _endNote() {
@@ -108,30 +99,30 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
   }
 
-  Stroke? _nearbyNote(BookPage page, List<Trace> traces, Stroke stroke, List<Sample> samples) {
+  Stroke? _nearbyNote(BookPage page, Stroke stroke, List<Sample> samples) {
     final box = boundsOf(samples).inflate(stroke.width / 2);
-    final match = AnchorEditor.mergeCandidate(box, _noteBounds(traces), (group) => group.$2,
+    final match = AnchorEditor.mergeCandidate(box, _pages[page]!.notes.values, (group) => group.$2,
         eligible: (group) => group.$1.groupKey != _lastStroke?.groupKey &&
             page.lines.any((line) => line.paragraph != null && line.contains(group.$1.anchor)));
     return match?.$1;
   }
 
   void _saveStroke(BookPage page, List<Sample> samples) {
-    final traces = _traces[page]!;
+    final traces = _pages[page]!.traces;
     final previous = _lastStroke;
     var stroke = Stroke.capture(page, samples, widget.color, widget.width,
         widget.tool == Tool.marker, traces, noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
     // Lock the first matching group so a later stroke cannot fuse two old notes.
     final target = _joined || stroke.marker || stroke.rangeEnd != null
-        ? null : _nearbyNote(page, traces, stroke, samples);
+        ? null : _nearbyNote(page, stroke, samples);
     // A text note can be moved over an illustration.
     final continueOverImage = _joined && stroke.group == null && !stroke.marker && stroke.rangeEnd == null;
     if (stroke.group == null && target == null && !continueOverImage) {
       _endNote();
-      _commit([..._strokes, stroke]);
+      _commit(StrokeSnapshot.append(_strokes, stroke), appendedTo: page);
       return;
     }
-    final next = [..._strokes];
+    List<Stroke>? changed;
     final reanchor = target != null || continueOverImage || (previous != null && previous.margin != stroke.margin);
     if (reanchor) {
       final anchor = target ?? previous!;
@@ -140,27 +131,35 @@ class _WritingSurfaceState extends State<WritingSurface> {
       final id = anchor.group ?? stroke.group ?? DateTime.now().microsecondsSinceEpoch;
       Stroke attach(Trace trace) => trace.reanchor(page, line, anchor.anchor.offset, margin, id,
           anchorEnd: anchor.anchorEnd);
-      final visible = {for (final trace in traces) trace.stroke: trace};
-      for (var i = 0; i < next.length; i++) {
-        final key = next[i].groupKey;
-        if ((key == previous?.groupKey && (target != null || anchor.margin != margin)) ||
-            (key == target?.groupKey && (anchor.margin != margin || anchor.group == null))) {
-          final trace = visible[next[i]];
-          if (trace != null && !trace.stroke.marker && trace.stroke.rangeEnd == null) next[i] = attach(trace);
+      // Resuming an existing note normally changes only the new stroke.
+      final movePrevious = previous != null && (target != null || anchor.margin != margin);
+      final moveTarget = target != null && (anchor.margin != margin || anchor.group == null);
+      if (movePrevious || moveTarget) {
+        final visible = {for (final trace in traces) trace.stroke: trace};
+        changed = [..._strokes];
+        for (var i = 0; i < changed.length; i++) {
+          final key = changed[i].groupKey;
+          if ((movePrevious && key == previous.groupKey) || (moveTarget && key == target.groupKey)) {
+            final trace = visible[changed[i]];
+            if (trace != null && !trace.stroke.marker && trace.stroke.rangeEnd == null) changed[i] = attach(trace);
+          }
         }
       }
       stroke = attach(Trace(stroke, samples));
       _joined = _joined || target != null;
     }
-    next.add(stroke);
     _lastStroke = stroke;
     _notePage = page;
-    _commit(next, appended: reanchor ? null : stroke);
+    if (changed == null) {
+      _commit(StrokeSnapshot.append(_strokes, stroke), appendedTo: page);
+    } else {
+      _commit(changed..add(stroke));
+    }
     _pause?.cancel();
     _pause = Timer(const Duration(seconds: 2), () {
       _endNote();
       if (widget.strokes.lastOrNull != stroke) return;
-      _editor.selectGroup(page, _traces[page]!, stroke);
+      _editor.selectGroup(page, _pages[page]!.traces, stroke);
       setState(() => _hintPage = page);
     });
   }
@@ -186,7 +185,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       _reset();
       _strokes = widget.strokes;
       _project();
-      if (_editing) _editor.sync(_traces);
+      if (_editing) _editor.sync(_pages.map((page, ink) => MapEntry(page, ink.traces)));
       if (!_editor.hasSelection) _quickEdit = false;
     }
   }
@@ -198,6 +197,9 @@ class _WritingSurfaceState extends State<WritingSurface> {
     _hold?.cancel();
     _editor.dispose();
     _ink.dispose();
+    for (final ink in _pages.values) {
+      ink.dispose();
+    }
     super.dispose();
   }
 
@@ -227,8 +229,8 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
     final page = _ink.page!;
     final point = down.localPosition - _origin;
-    final traces = _traces[page]!;
-    final hit = AnchorEditor.hitTest(page, point, traces);
+    final ink = _pages[page]!;
+    final hit = AnchorEditor.hitTest(page, point, ink.near(point));
     if (hit == null) return false;
     // Protect a run of adjacent dots without blocking a deliberate repeat at the same point.
     if (_pendingTap == null && _dotTime != null && down.timeStamp - _dotTime! < kDoubleTapTimeout &&
@@ -240,7 +242,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       _finishTap(cancel: true);
       _endNote();
       _editor.clear();
-      _editor.selectGroup(page, traces, hit.stroke);
+      _editor.selectGroup(page, ink.traces, hit.stroke);
       setState(() => _quickEdit = true);
       return true;
     }
@@ -342,7 +344,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       _finishTap();
       _pause?.cancel();
     }
-    if (_editing) return _editor.move(p, _traces[_ink.page]!);
+    if (_editing) return _editor.move(p, _pages[_ink.page]!.traces);
     if (!(Offset.zero & _ink.page!.size).contains(p)) return;
     if (_erase) {
       final previous = _ink.erased.length;
@@ -350,7 +352,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       final steps = math.max(1, ((p - a).distance / 6).ceil());
       for (var i = 1; i <= steps; i++) {
         final point = Offset.lerp(a, p, i / steps)!;
-        for (final trace in _traces[_ink.page]!) {
+        for (final trace in _pages[_ink.page]!.near(point)) {
           if (trace.hit(point)) _ink.erased.add(trace.stroke);
         }
       }
@@ -369,7 +371,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       final handled = _handleTap(e);
       if (!handled) _finishTap();
       if (_editing) {
-        final value = _editor.finish(e.localPosition - _origin, _traces[_ink.page]!, _strokes,
+        final value = _editor.finish(e.localPosition - _origin, _pages[_ink.page]!.traces, _strokes,
             handleTap: !handled);
         if (value != null) widget.onEdit(value);
         if (_quickEdit && !_editor.hasSelection) setState(() => _quickEdit = false);
@@ -416,20 +418,6 @@ class _WritingSurfaceState extends State<WritingSurface> {
     _ink.clear();
   }
 
-  // Keep completed strokes in a stable layer while the next batch fills up.
-  Widget _savedInk(BookPage page) {
-    final traces = _traces[page]!;
-    final split = traces.length ~/ 24 * 24;
-    final editor = _editing ? _editor : null;
-    return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
-      if (split > 0)
-        RepaintBoundary(child: CustomPaint(isComplex: true, painter: _InkPainter(
-            _ink, widget, page, traces.sublist(0, split), editor))),
-      RepaintBoundary(child: CustomPaint(painter: _InkPainter(
-          _ink, widget, page, traces.sublist(split), editor))),
-    ]);
-  }
-
   Widget _surface() {
     return Listener(
       behavior: HitTestBehavior.opaque,
@@ -460,14 +448,16 @@ class _WritingSurfaceState extends State<WritingSurface> {
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
         textDirection: TextDirection.ltr,
         children: [
-          for (final page in _traces.keys)
+          for (final page in _pages.keys)
             SizedBox(width: page.size.width, child: ClipRect(child: Stack(
               alignment: Alignment.topLeft, fit: StackFit.expand, children: [
                 if (!widget.hidden)
-                  RepaintBoundary(child: CustomPaint(painter: _NoteLinks(page, _traces[page]!, _ink,
+                  RepaintBoundary(child: CustomPaint(painter: _NoteLinks(page, _pages[page]!, _ink,
                       _editing ? _editor : null,
-                      Theme.of(context).colorScheme.primary))),
-                _savedInk(page),
+                      Theme.of(context).colorScheme.primary, View.of(context).devicePixelRatio))),
+                RepaintBoundary(child: CustomPaint(painter: _InkPainter(
+                    _ink, widget, page, _pages[page], _editing ? _editor : null,
+                    View.of(context).devicePixelRatio))),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
                 if (_hintPage == page)
                   RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
@@ -565,106 +555,124 @@ class _LiveInk extends ChangeNotifier {
   }
 }
 
-Iterable<(Stroke, Rect)> _noteBounds(Iterable<Trace> traces) {
-  final groups = <(Anchor, int, int?), (Stroke, Rect)>{};
-  for (final trace in traces) {
-    final other = trace.stroke;
-    if (other.marker || other.rangeEnd != null) continue;
-    final bounds = trace.bounds.inflate(other.width / 2);
-    final prior = groups[other.groupKey];
-    groups[other.groupKey] = prior == null ? (other, bounds) : (prior.$1, prior.$2.expandToInclude(bounds));
-  }
-  return groups.values;
-}
-
 class _NoteLinks extends CustomPainter {
   final BookPage page;
-  final List<Trace> traces;
+  final _PageInk saved;
+  final int revision;
   final _LiveInk ink;
   final AnchorEditor? editor;
   final Color accent;
+  final double ratio;
 
-  _NoteLinks(this.page, this.traces, this.ink, this.editor, this.accent)
-      : super(repaint: editor ?? ink.revision);
+  _NoteLinks(this.page, this.saved, this.ink, this.editor, this.accent, this.ratio)
+      : revision = saved.linkRevision, super(repaint: editor ?? ink.revision);
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final visible = traces.where((t) => !ink.erased.contains(t.stroke) && editor?.isSelected(t) != true);
+  void _draw(Canvas canvas, Iterable<(Stroke, Rect)> notes, {bool background = false, bool linksOnly = false}) {
     final marked = <(Anchor, Anchor?)>{};
-    for (final (stroke, bounds) in _noteBounds(visible)) {
+    for (final (stroke, bounds) in notes) {
       final line = page.lines.where((l) => l.contains(stroke.anchor)).firstOrNull;
       if (line?.paragraph == null) continue;
       final range = PageSelection.forNote(page, line!, stroke.anchor.offset, stroke.anchorEnd);
-      if (marked.add((stroke.anchor, stroke.anchorEnd))) {
+      if (!linksOnly && marked.add((stroke.anchor, stroke.anchorEnd))) {
         paintAnchorMark(canvas, range, accent.withValues(alpha: .76));
       }
+      if (background && stroke.groupKey == saved.activeNote) continue;
       paintNoteLink(canvas, page, range, bounds.inflate(5), accent.withValues(alpha: .48));
     }
   }
 
   @override
-  bool shouldRepaint(_NoteLinks oldDelegate) => traces != oldDelegate.traces ||
-      editor != oldDelegate.editor || accent != oldDelegate.accent;
+  void paint(Canvas canvas, Size size) {
+    if (ink.erased.isNotEmpty || editor?.hasSelection == true) {
+      final visible = saved.traces.where((t) => !ink.erased.contains(t.stroke) && editor?.isSelected(t) != true);
+      return _draw(canvas, _visibleNotes(visible).values);
+    }
+    if (saved.notes.length < 16) return _draw(canvas, saved.notes.values);
+    // The active note can grow on every lift. Keep its link separate from all
+    // fixed links and the shared anchor marks, even when several notes share a glyph.
+    if (saved.links == null || saved.linkStyle != (ratio, accent)) {
+      final recorder = ui.PictureRecorder();
+      _draw(Canvas(recorder)..scale(ratio), saved.notes.values, background: true);
+      final picture = recorder.endRecording();
+      saved.links?.dispose();
+      saved.links = picture.toImageSync((size.width * ratio).ceil(), (size.height * ratio).ceil());
+      picture.dispose();
+      saved.linkStyle = (ratio, accent);
+    }
+    canvas.save();
+    canvas.scale(1 / ratio);
+    canvas.drawImage(saved.links!, Offset.zero, Paint()..filterQuality = FilterQuality.none);
+    canvas.restore();
+    _draw(canvas, [saved.notes[saved.activeNote]!], linksOnly: true);
+  }
+
+  @override
+  bool shouldRepaint(_NoteLinks oldDelegate) => saved != oldDelegate.saved || revision != oldDelegate.revision ||
+      editor != oldDelegate.editor || accent != oldDelegate.accent || ratio != oldDelegate.ratio;
 }
 
 class _InkPainter extends CustomPainter {
   final _LiveInk ink;
   final WritingSurface surface;
   final BookPage page;
-  final List<Trace>? traces;
+  final _PageInk? saved;
+  final int? count;
+  final double ratio;
   final AnchorEditor? editor;
-  _InkPainter(this.ink, this.surface, this.page, [this.traces, this.editor])
-      : super(repaint: traces == null ? ink : editor?.moving ?? ink.revision);
+  _InkPainter(this.ink, this.surface, this.page, [this.saved, this.editor, this.ratio = 1])
+      : count = saved?.traces.length, super(repaint: saved == null ? ink : editor?.moving ?? ink.revision);
+
+  void draw(Canvas canvas, List<Sample> samples, Color color, double width, bool marker) {
+    if (samples.isEmpty) return;
+    if (surface.night && color.computeLuminance() < .1) color = const Color(0xfff5edd8);
+    final paint = Paint()
+      ..color = marker ? color.withValues(alpha: .42) : color
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = width;
+    var last = samples.first;
+    if (samples.length == 1) {
+      canvas.drawCircle(last.point, width / 2, paint);
+      return;
+    }
+    if (marker) {
+      final path = Path()..moveTo(last.point.dx, last.point.dy);
+      for (final s in samples.skip(1)) {
+        path.lineTo(s.point.dx, s.point.dy);
+      }
+      canvas.drawPath(path, paint..style = PaintingStyle.stroke);
+    } else {
+      for (final s in samples.skip(1)) {
+        paint.strokeWidth = width * (.55 + (last.pressure + s.pressure) * .46);
+        canvas.drawLine(last.point, s.point, paint);
+        last = s;
+      }
+    }
+  }
+
+  void _drawTrace(Canvas canvas, Trace trace) {
+    final stroke = trace.stroke;
+    if (trace.highlightHeight case final height?) {
+      final rect = Rect.fromCenter(center: trace.bounds.center, width: trace.bounds.width, height: height);
+      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+          Paint()..color = stroke.color.withValues(alpha: .4));
+    } else {
+      draw(canvas, trace.samples, stroke.color, stroke.width, stroke.marker);
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (surface.hidden) return;
-    void draw(List<Sample> samples, Color color, double width, bool marker) {
-      if (samples.isEmpty) return;
-      if (surface.night && color.computeLuminance() < .1) color = const Color(0xfff5edd8);
-      final paint = Paint()
-        ..color = marker ? color.withValues(alpha: .42) : color
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..strokeWidth = width;
-      var last = samples.first;
-      if (samples.length == 1) {
-        canvas.drawCircle(last.point, width / 2, paint);
-        return;
-      }
-      if (marker) {
-        final path = Path()..moveTo(last.point.dx, last.point.dy);
-        for (final s in samples.skip(1)) {
-          path.lineTo(s.point.dx, s.point.dy);
-        }
-        canvas.drawPath(path, paint..style = PaintingStyle.stroke);
-      } else {
-        for (final s in samples.skip(1)) {
-          paint.strokeWidth = width * (.55 + (last.pressure + s.pressure) * .46);
-          canvas.drawLine(last.point, s.point, paint);
-          last = s;
-        }
-      }
-    }
-
-    if (traces != null) {
-      for (final trace in traces!) {
-        final stroke = trace.stroke;
-        if (!ink.erased.contains(stroke) && editor?.moving.value.contains(trace) != true) {
-          if (trace.highlightHeight case final height?) {
-            final rect = Rect.fromCenter(center: trace.bounds.center,
-                width: trace.bounds.width, height: height);
-            canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)),
-                Paint()..color = stroke.color.withValues(alpha: .4));
-          } else {
-            draw(trace.samples, stroke.color, stroke.width, stroke.marker);
-          }
-        }
-      }
+    if (saved != null) {
+      final moving = editor?.moving.value;
+      final preview = ink.erased.isNotEmpty || moving?.isNotEmpty == true;
+      saved!.paint(canvas, ratio, surface.night, _drawTrace, preview
+          ? (trace) => ink.erased.contains(trace.stroke) || moving?.contains(trace) == true : null);
       return;
     }
     if (ink.page != page) return;
-    draw(ink.samples, surface.color, surface.width, surface.tool == Tool.marker);
+    draw(canvas, ink.samples, surface.color, surface.width, surface.tool == Tool.marker);
     if (ink.eraser != null) {
       canvas.drawCircle(ink.eraser!, 10, Paint()..color = const Color(0x88ffffff));
       canvas.drawCircle(ink.eraser!, 10, Paint()
@@ -673,7 +681,8 @@ class _InkPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_InkPainter oldDelegate) => traces == null ||
-      !listEquals(traces, oldDelegate.traces) || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
+  bool shouldRepaint(_InkPainter oldDelegate) => saved == null ||
+      saved != oldDelegate.saved || count != oldDelegate.count || ratio != oldDelegate.ratio ||
+      editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
       surface.hidden != oldDelegate.surface.hidden;
 }

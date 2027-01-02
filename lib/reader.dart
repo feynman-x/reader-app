@@ -25,6 +25,7 @@ class _ReaderState extends State<Reader> {
   List<Stroke> get strokes => reading.notes[reading.chapter] ?? const [];
   final brush = Brush();
   final undo = <List<Stroke>>[], redo = <List<Stroke>>[];
+  final _inkRevision = ValueNotifier(0);
   bool focus = false, hidden = false, _lastPage = false;
   bool get night => reading.paper == papers.length - 1;
   Color get foreground => night ? const Color(0xffe4e6df) : const Color(0xff242e2a);
@@ -93,6 +94,7 @@ class _ReaderState extends State<Reader> {
     _barTimer?.cancel();
     _headerTimer?.cancel();
     _lifecycle.dispose();
+    _inkRevision.dispose();
     _flush();
     _layout?.dispose();
     super.dispose();
@@ -111,6 +113,7 @@ class _ReaderState extends State<Reader> {
   }
 
   void _edit(List<Stroke> value, {bool history = false}) {
+    final controlsChanged = history || hidden || undo.isEmpty || redo.isNotEmpty;
     if (!history) {
       undo.add(strokes);
       if (undo.length > 80) undo.removeAt(0);
@@ -122,10 +125,12 @@ class _ReaderState extends State<Reader> {
     if (edited != null && _firstPage(_layout!.pageAt(edited.anchor)) == _index) {
       reading.anchor = edited.anchor;
     }
-    setState(() {
-      reading.notes[reading.chapter] = value;
-      hidden = false;
-    });
+    reading.notes[reading.chapter] = value;
+    if (controlsChanged) {
+      setState(() => hidden = false);
+    } else {
+      _inkRevision.value++;
+    }
     _save(reading.saveInk());
     _inkTimer?.cancel();
     _inkTimer = Timer(const Duration(seconds: 3), _flush);
@@ -459,12 +464,16 @@ class _ReaderState extends State<Reader> {
       if (spread)
         Center(child: VerticalDivider(width: 1, thickness: .8, indent: 18, endIndent: 18,
             color: muted.withValues(alpha: .2))),
-      WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
+      ValueListenableBuilder(
+        valueListenable: _inkRevision,
+        child: focus || hidden ? null : _toolbar(compact, footer),
+        builder: (_, _, toolbar) => WritingSurface(page: visible.first, rightPage: visible.elementAtOrNull(1),
           strokes: strokes, tool: brush.tool, hidden: hidden, night: night,
           barsVisible: _barsVisible, highlightColor: highlights[brush.marker],
-          toolbar: focus || hidden ? null : _toolbar(compact, footer),
+          toolbar: toolbar,
           color: brush.color, width: brush.width, onEdit: _edit,
           onFocus: _toggleControls, onTurn: _turn),
+      ),
       Positioned(top: 0, left: 0, right: 0, child: bar(_header(context, compact))),
       Positioned(bottom: 0, left: 0, right: 0, height: footer, child: bar(_footer(compact))),
     ]);
