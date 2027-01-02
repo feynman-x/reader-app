@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 
 import 'ink.dart';
@@ -65,9 +66,10 @@ class NoteBackgroundBar extends StatelessWidget {
               for (final style in NoteBackground.values)
                 Expanded(child: Tooltip(message: _names[style.index], child: Semantics(
                   selected: selected == style,
-                  child: InkWell(
+                  child: GestureDetector(
+                    supportedDevices: const {PointerDeviceKind.touch},
+                    behavior: HitTestBehavior.opaque,
                     onTap: () => onSelect(style),
-                    borderRadius: BorderRadius.circular(10),
                     child: Center(child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: selected == style ? colors.primary.withValues(alpha: .12) : null,

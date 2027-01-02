@@ -783,13 +783,17 @@ void main() {
     expect(before.last.groupKey, before.first.groupKey);
     await tester.pump(const Duration(seconds: 2));
     expect(find.byType(AnchorHint), findsOneWidget);
-    await tester.tap(find.byTooltip('锚点'));
+    await tester.tap(find.byTooltip('锚点'), kind: pen);
     await tester.pumpAndSettle();
     expect(find.byType(AnchorHint), findsNothing);
-    await tester.tapAt(b, kind: pen);
+    await tester.tapAt(b);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byTooltip('纸张同色'), findsOneWidget);
+    await tester.tapAt(b);
     await tester.pump();
+    expect(find.byTooltip('纸张同色'), findsOneWidget);
     final dest = page.lines[4];
-    final drag = await tester.startGesture(glyph.bottomCenter, kind: pen);
+    final drag = await tester.startGesture(glyph.bottomCenter);
     await drag.moveTo(origin + dest.glyphBox(3).center);
     await tester.pump();
     expect(reading.notes[0], same(before));
@@ -809,7 +813,7 @@ void main() {
     expect(find.byType(VerticalDivider), findsNothing);
     final row = portrait.lines.firstWhere((l) => l.contains(after.first.anchor));
     final top = tester.getTopLeft(find.byType(PrintedPage));
-    final again = await tester.startGesture(top + row.glyphBox(3).bottomCenter, kind: pen);
+    final again = await tester.startGesture(top + row.glyphBox(3).bottomCenter);
     await again.moveTo(top + row.glyphBox(2).center);
     await again.up();
     await tester.pumpAndSettle();
@@ -833,8 +837,11 @@ void main() {
     final a = origin + page.lines[3].glyphBox(2).center;
     final b = a.translate(120, 0);
     const pen = PointerDeviceKind.stylus;
-    for (final p in [a, b, b, b]) {
-      await tester.tapAt(p, kind: pen);
+    await tester.tapAt(a, kind: pen);
+    await tester.tapAt(b, kind: pen);
+    await tester.pump(const Duration(milliseconds: 250));
+    for (var i = 0; i < 2; i++) {
+      await tester.tapAt(b);
       await tester.pump(const Duration(milliseconds: 100));
     }
     final key = reading.notes[0]!.first.groupKey;
@@ -842,11 +849,14 @@ void main() {
     Future<void> choose(String name) async {
       final button = find.byTooltip(name);
       expect(tester.getRect(printed).contains(tester.getCenter(button)), isTrue);
-      await tester.tap(button, kind: pen);
+      await tester.tap(button);
       await tester.pump();
       expect(reading.notes[0], hasLength(2));
       expect(reading.notes[0]!.map((s) => s.groupKey), everyElement(key));
     }
+    await tester.tap(find.byTooltip(names.first), kind: pen);
+    await tester.pump();
+    expect(reading.notes[0]!.first.background, isNull);
     for (final style in NoteBackground.values) {
       await choose(names[style.index]);
       expect(reading.notes[0]!.map((s) => s.background), everyElement(style));
@@ -855,7 +865,7 @@ void main() {
     expect(reading.notes[0]!.map((s) => s.background), everyElement(isNull));
     await choose(names[1]);
     final before = reading.notes[0]!;
-    final drag = await tester.startGesture(b, kind: pen);
+    final drag = await tester.startGesture(b);
     const delta = Offset(40, 70);
     await drag.moveBy(delta);
     await tester.pump();
@@ -865,7 +875,7 @@ void main() {
     final moved = reading.notes[0]!;
     expect(moved.map((s) => s.background), everyElement(NoteBackground.yellow));
     expect((visibleInk(moved, page).first.bounds.center + origin - a - delta).distance, lessThan(.01));
-    await tester.tapAt(b.translate(130, 180), kind: pen);
+    await tester.tapAt(b.translate(130, 180));
     await tester.pump();
     expect(find.byTooltip(names.first), findsNothing);
     await tester.tap(find.byTooltip('撤销'));
@@ -894,14 +904,17 @@ void main() {
     final a = origin + page.lines[3].glyphBox(2).center;
     final b = a.translate(120, 0);
     const pen = PointerDeviceKind.stylus;
-    for (final p in [a, b, b, b]) {
-      await tester.tapAt(p, kind: pen);
+    await tester.tapAt(a, kind: pen);
+    await tester.tapAt(b, kind: pen);
+    await tester.pump(const Duration(milliseconds: 250));
+    for (var i = 0; i < 2; i++) {
+      await tester.tapAt(b);
       await tester.pump(const Duration(milliseconds: 100));
     }
     final before = reading.notes[0]!;
     expect(before, hasLength(2));
     expect(tester.widget<WritingSurface>(find.byType(WritingSurface)).tool, Tool.pen);
-    final drag = await tester.startGesture(b, kind: pen);
+    final drag = await tester.startGesture(b);
     const delta = Offset(35, 65);
     await drag.moveBy(delta);
     await drag.up();
@@ -912,7 +925,7 @@ void main() {
       expect(trace.stroke.groupKey, before[i].groupKey);
       expect((origin + trace.bounds.center - [a, b][i] - delta).distance, lessThan(.01));
     }
-    await tester.tapAt(b.translate(80, 170), kind: pen);
+    await tester.tapAt(b.translate(80, 170));
     await tester.pump();
     expect(reading.notes[0], same(after));
     await tester.tap(find.byTooltip('撤销'));
@@ -940,18 +953,19 @@ void main() {
     await tester.tap(find.byTooltip('荧光笔'));
     await tester.pump();
     final before = reading.notes[0]!;
+    await tester.pump(const Duration(milliseconds: 250));
     for (final p in [a, a, b, b]) {
-      await tester.tapAt(p, kind: pen);
+      await tester.tapAt(p);
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(reading.notes[0], same(before));
-    final drag = await tester.startGesture(b, kind: pen);
+    final drag = await tester.startGesture(b);
     await drag.moveBy(const Offset(40, 60));
     await drag.up();
     await tester.pump();
     expect(reading.notes[0]!.first, same(before.first));
     expect(reading.notes[0]!.last, isNot(same(before.last)));
-    await tester.tapAt(a.translate(100, 170), kind: pen);
+    await tester.tapAt(a.translate(100, 170));
     await tester.pump();
     await tester.tapAt(a.translate(100, 170), kind: pen);
     await tester.pump();
@@ -968,18 +982,47 @@ void main() {
     await stroke.moveBy(const Offset(0, 60));
     await stroke.up();
     await tester.pump();
-    await tester.tapAt(a, kind: pen);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tapAt(a);
     await tester.pump(const Duration(milliseconds: 80));
-    await tester.tapAt(a.translate(0, 17), kind: pen);
+    await tester.tapAt(a.translate(0, 17));
     await tester.pump(const Duration(milliseconds: 301));
     final notes = reading.notes[0]!;
-    expect(notes, hasLength(3));
-    await tester.tapAt(a.translate(0, 30), kind: pen);
+    expect(find.byTooltip('纸张同色'), findsNothing);
+    expect(notes, hasLength(1));
+    await tester.tapAt(a.translate(0, 30));
     await tester.pump(const Duration(milliseconds: 80));
-    await tester.tapAt(a.translate(0, 46), kind: pen);
+    await tester.tapAt(a.translate(0, 46));
     await tester.pump(const Duration(milliseconds: 301));
     expect(reading.notes[0], same(notes));
     expect(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is AnchorPainter), findsWidgets);
+  });
+
+  testWidgets('a finger single tap on ink turns once and a pen resumes writing from selection', (tester) async {
+    final reading = await openSpread(tester);
+    final printed = find.byType(PrintedPage).last;
+    final page = tester.widget<PrintedPage>(printed).page;
+    final point = tester.getTopLeft(printed) + page.lines[3].glyphBox(2).center.translate(200, 0);
+    await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('1–2  /  3'), findsOneWidget);
+    expect(find.byTooltip('纸张同色'), findsOneWidget);
+    await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+    await tester.pump();
+    expect(find.byTooltip('纸张同色'), findsNothing);
+    expect(reading.notes[0], hasLength(2));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('1–2  /  3'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pumpAndSettle();
+    expect(find.text('3  /  3'), findsOneWidget);
+    expect(reading.chapter, 0);
   });
 
   testWidgets('a single tap and a second pen drag over ink are kept as writing', (tester) async {
@@ -990,10 +1033,12 @@ void main() {
     await tester.tapAt(a, kind: pen);
     await tester.pump();
     await tester.tapAt(a, kind: pen);
-    await tester.pump(const Duration(milliseconds: 301));
+    await tester.pump();
     expect(reading.notes[0], hasLength(2));
     await tester.tapAt(a, kind: pen);
     await tester.pump(const Duration(milliseconds: 80));
+    expect(reading.notes[0], hasLength(3));
+    expect(find.byTooltip('纸张同色'), findsNothing);
     final next = await tester.startGesture(a, kind: pen);
     await next.moveBy(const Offset(5, 35));
     await next.up();
@@ -1018,10 +1063,11 @@ void main() {
     final before = reading.notes[0]!;
     await tester.tap(find.byTooltip('锚点'));
     await tester.pumpAndSettle();
-    await tester.tapAt(b, kind: pen);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tapAt(b);
     await tester.pump();
     const delta = Offset(50, 80);
-    final drag = await tester.startGesture(Offset.lerp(a, b, .5)!, kind: pen);
+    final drag = await tester.startGesture(Offset.lerp(a, b, .5)!);
     await drag.moveBy(delta);
     await tester.pump();
     expect(reading.notes[0], same(before));
@@ -1038,9 +1084,9 @@ void main() {
     await tester.tap(find.byTooltip('重做'));
     await tester.pumpAndSettle();
     expect(reading.notes[0], same(after));
-    await tester.tapAt(a + delta, kind: pen);
+    await tester.tapAt(a + delta);
     await tester.pump();
-    final cancelled = await tester.startGesture(b + delta, kind: pen);
+    final cancelled = await tester.startGesture(b + delta);
     await cancelled.moveBy(delta);
     await cancelled.cancel();
     await tester.pumpAndSettle();
@@ -1206,8 +1252,9 @@ void main() {
     await tester.tap(find.byTooltip('撤销'));
     await tester.pump();
     expect(reading.notes[0], same(notes));
+    await tester.pump(const Duration(milliseconds: 250));
     for (var i = 0; i < 2; i++) {
-      await tester.tapAt(first, kind: PointerDeviceKind.stylus);
+      await tester.tapAt(first);
       await tester.pump(const Duration(milliseconds: 80));
     }
     expect(reading.notes[0], same(notes));
@@ -1441,20 +1488,21 @@ void main() {
     final glyph = page.lines[3].glyphBox(2).shift(origin);
     final a = glyph.center.translate(-5, 0), b = glyph.center.translate(5, 0);
     final c = origin + page.lines[4].glyphBox(3).center;
-    Future<void> tap(Offset point) async {
-      await tester.tapAt(point, kind: PointerDeviceKind.stylus);
+    Future<void> tap(Offset point, {PointerDeviceKind kind = PointerDeviceKind.touch}) async {
+      await tester.tapAt(point, kind: kind);
       await tester.pumpAndSettle();
     }
-    await tap(a);
-    await tap(b);
+    await tap(a, kind: PointerDeviceKind.stylus);
+    await tap(b, kind: PointerDeviceKind.stylus);
     await tester.pump(const Duration(seconds: 2));
-    await tap(c);
+    await tap(c, kind: PointerDeviceKind.stylus);
     final before = reading.notes[0]!;
     await tester.tap(find.byTooltip('锚点'));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     final dest = origin + page.lines[5].glyphBox(2).center;
     Future<void> dragTo(Offset point, {bool cancel = false}) async {
-      final drag = await tester.startGesture(glyph.bottomCenter, kind: PointerDeviceKind.stylus);
+      final drag = await tester.startGesture(glyph.bottomCenter);
       await drag.moveTo(point);
       await tester.pump();
       await (cancel ? drag.cancel() : drag.up());

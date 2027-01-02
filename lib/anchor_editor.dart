@@ -20,6 +20,7 @@ class AnchorEditor extends ChangeNotifier {
   PageSelection? _resize;
   Offset? _start;
   bool _dragging = false;
+  bool get isDragging => _dragging || moving.value.isNotEmpty;
   Offset _shift = Offset.zero;
   // Only repaint the original ink when the drag starts or ends.
   final moving = ValueNotifier<Set<Trace>>(const {});

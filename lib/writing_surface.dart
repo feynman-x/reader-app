@@ -42,7 +42,6 @@ class WritingSurface extends StatefulWidget {
 class _WritingSurfaceState extends State<WritingSurface> {
   final _ink = _LiveInk();
   final _editor = AnchorEditor();
-  final _clock = Stopwatch()..start();
   late List<Stroke> _strokes;
   final _pages = <BookPage, _PageInk>{};
   Offset _origin = Offset.zero;
@@ -50,18 +49,17 @@ class _WritingSurfaceState extends State<WritingSurface> {
   PointerDownEvent? _finger;
   Timer? _hold;
   PageSelection? _selection;
-  int _rejectUntil = 0;
+  Timer? _palmGuard;
   bool _erase = false;
   Timer? _pause;
   BookPage? _notePage, _hintPage;
   Stroke? _lastStroke;
   bool _joined = false;
   bool _quickEdit = false;
-  bool get _editing => _quickEdit || widget.tool == Tool.anchor;
-  PointerDownEvent? _tapDown;
+  bool get _editing => _quickEdit || (widget.tool == Tool.anchor && _hintPage == null && _pen == null);
+  BookPage? _touchPage;
   Timer? _tapTimer;
-  Duration? _dotTime;
-  ({BookPage page, Offset point, Duration up, Stroke stroke, VoidCallback? single})? _pendingTap;
+  ({BookPage page, Offset point, Stroke stroke})? _pendingTap;
 
   @override
   void initState() {
@@ -91,7 +89,6 @@ class _WritingSurfaceState extends State<WritingSurface> {
   void _endNote() {
     _pause?.cancel();
     _lastStroke = null;
-    _dotTime = null;
     _joined = false;
     _notePage = null;
     if (_hintPage != null) {
@@ -175,7 +172,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
     if (pageChanged || widget.strokes != _strokes || widget.hidden != oldWidget.hidden ||
         widget.tool != oldWidget.tool) {
-      _finishTap(cancel: true);
+      _cancelTap();
     }
     if (widget.hidden != oldWidget.hidden || widget.tool != oldWidget.tool || (pageChanged && _quickEdit)) {
       _quickEdit = false;
@@ -194,6 +191,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   @override
   void dispose() {
     _pause?.cancel();
+    _palmGuard?.cancel();
     _tapTimer?.cancel();
     _hold?.cancel();
     _editor.dispose();
@@ -211,93 +209,80 @@ class _WritingSurfaceState extends State<WritingSurface> {
     _hold?.cancel();
     if (_finger != null && _selection != null) _dismiss();
     _finger = null;
-    _rejectUntil = _clock.elapsedMilliseconds + 240;
+    _palmGuard?.cancel();
+    _palmGuard = Timer(const Duration(milliseconds: 240), () => _palmGuard = null);
   }
 
-  void _finishTap({bool cancel = false}) {
+  void _cancelTap() {
     _tapTimer?.cancel();
-    final tap = _pendingTap;
     _pendingTap = null;
-    if (!cancel) tap?.single?.call();
   }
 
-  // Only short taps on editable ink compete with writing. A drag is never delayed.
-  bool _handleTap(PointerUpEvent e) {
-    final down = _tapDown;
-    if (down == null || e.timeStamp - down.timeStamp > kDoubleTapTimeout ||
-        (e.localPosition - down.localPosition).distance >= 4) {
-      return false;
+  void _navigate(Offset point) {
+    final ratio = point.dx / context.size!.width;
+    if (ratio < 1 / 3) {
+      widget.onTurn(-1);
+    } else if (ratio < 2 / 3) {
+      widget.onFocus();
+    } else {
+      widget.onTurn(1);
     }
-    final page = _ink.page!;
-    final point = down.localPosition - _origin;
+  }
+
+  // Only a finger tap on editable ink needs to wait before turning the page.
+  bool _handleTap(BookPage page, Offset position) {
+    final point = position - _origin;
     final ink = _pages[page]!;
     final hit = AnchorEditor.hitTest(page, point, ink.near(point));
     if (hit == null) return false;
-    // Protect a run of adjacent dots without blocking a deliberate repeat at the same point.
-    if (_pendingTap == null && _dotTime != null && down.timeStamp - _dotTime! < kDoubleTapTimeout &&
-        hit.stroke == _lastStroke && (hit.bounds.center - point).distance > .5) {
-      return false;
-    }
     final previous = _pendingTap;
-    if (previous != null && previous.stroke.groupKey == hit.stroke.groupKey) {
-      _finishTap(cancel: true);
+    _cancelTap();
+    final manual = widget.tool == Tool.anchor;
+    if (previous != null && previous.stroke.groupKey == hit.stroke.groupKey &&
+        (!manual || previous.stroke == hit.stroke)) {
       _endNote();
       _editor.clear();
       _editor.selectGroup(page, ink.traces, hit.stroke);
-      setState(() => _quickEdit = true);
-      return true;
-    }
-    _finishTap();
-    VoidCallback? single;
-    if (!_quickEdit) {
-      if (_erase) {
-        final erased = _ink.erased.toSet();
-        single = () => _commit(_strokes.where((s) => !erased.contains(s)).toList());
-      } else {
-        final samples = _ink.samples.toList();
-        single = () => _saveStroke(page, samples);
+      setState(() => _quickEdit = !manual);
+    } else {
+      // In anchor mode a single tap still toggles an individual stroke immediately.
+      if (manual) {
+        _editor.finish(point, ink.traces, _strokes);
       }
+      _pendingTap = (page: page, point: point, stroke: hit.stroke);
+      _tapTimer = Timer(kDoubleTapTimeout, () {
+        _cancelTap();
+        if (!_editing) _navigate(position);
+      });
     }
-    _pendingTap = (page: page, point: point, up: e.timeStamp, stroke: hit.stroke, single: single);
-    _tapTimer = Timer(kDoubleTapTimeout, _finishTap);
     return true;
+  }
+
+  BookPage? _pageAt(Offset position) {
+    final right = widget.rightPage != null && position.dx >= context.size!.width / 2;
+    final page = right ? widget.rightPage! : widget.page;
+    _origin = Offset(right ? context.size!.width - page.size.width : 0, 0);
+    return (Offset.zero & page.size).contains(position - _origin) ? page : null;
+  }
+
+  void _clearEdit() {
+    _editor.clear();
+    setState(() => _quickEdit = false);
   }
 
   void _down(PointerDownEvent e) {
     if (_pen != null) return;
     if (_stylus(e)) {
+      _cancelTap();
       _guardPalm();
       if (_selection != null) _dismiss();
       if (widget.hidden) return;
-      final erasing = e.kind == PointerDeviceKind.invertedStylus ||
-          (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
-      if (_editing && erasing) return;
-      // Lock the stroke to its starting page. Touch gestures span the whole spread.
-      final width = widget.page.size.width;
-      final right = widget.rightPage != null && e.localPosition.dx >= context.size!.width / 2;
-      _origin = Offset(right ? context.size!.width - width : 0, 0);
-      if (!(Offset.zero & widget.page.size).contains(e.localPosition - _origin)) {
-        if (_editing) _editor.clear();
-        if (_quickEdit) setState(() => _quickEdit = false);
-        return;
-      }
-      _ink.page = right ? widget.rightPage : widget.page;
+      if (_editing) _clearEdit();
+      _ink.page = _pageAt(e.localPosition);
+      if (_ink.page == null) return;
       _pen = e.pointer;
-      final tap = _pendingTap;
-      if (tap != null) {
-        if (erasing || tap.page != _ink.page || e.timeStamp - tap.up > kDoubleTapTimeout ||
-            (e.localPosition - _origin - tap.point).distance > 16) {
-          _finishTap();
-        } else {
-          _tapTimer?.cancel();
-        }
-      }
-      if (!erasing && widget.tool != Tool.anchor) _tapDown = e;
-      if (_editing) {
-        _editor.start(_ink.page!, e.localPosition - _origin);
-        return;
-      }
-      _erase = widget.tool == Tool.eraser || erasing;
+      _erase = widget.tool == Tool.eraser || e.kind == PointerDeviceKind.invertedStylus ||
+          (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
       if (_hintPage != null) {
         setState(_endNote);
       } else if (_erase || _ink.page != _notePage) {
@@ -306,12 +291,12 @@ class _WritingSurfaceState extends State<WritingSurface> {
         _pause?.cancel();
       }
       _sample(e);
-    } else if (e.kind == PointerDeviceKind.touch &&
-        _clock.elapsedMilliseconds >= _rejectUntil) {
-      _finishTap();
+    } else if (e.kind == PointerDeviceKind.touch && _palmGuard == null) {
       _hold?.cancel();
       _finger = _finger == null ? e : null;
       if (_finger == null) {
+        _cancelTap();
+        if (_editing) _clearEdit();
         if (_selection != null) _dismiss();
         return;
       }
@@ -325,7 +310,20 @@ class _WritingSurfaceState extends State<WritingSurface> {
         }
         return;
       }
-      _hold = Timer(kLongPressTimeout, () => _selectText(e.localPosition));
+      final page = _touchPage = _pageAt(e.localPosition);
+      final tap = _pendingTap;
+      if (tap != null) {
+        _tapTimer?.cancel();
+        if (tap.page != page || (e.localPosition - _origin - tap.point).distance > 16) _cancelTap();
+      }
+      if (!widget.hidden && widget.tool == Tool.anchor) setState(_endNote);
+      if (_editing && page != null) _editor.start(page, e.localPosition - _origin);
+      if (!_editing || !_editor.hasSelection) {
+        _hold = Timer(kLongPressTimeout, () {
+          _cancelTap();
+          _selectText(e.localPosition);
+        });
+      }
     }
   }
 
@@ -340,12 +338,6 @@ class _WritingSurfaceState extends State<WritingSurface> {
 
   void _sample(PointerEvent e) {
     final p = e.localPosition - _origin;
-    if (_tapDown != null && (e.localPosition - _tapDown!.localPosition).distance >= 4) {
-      _tapDown = null;
-      _finishTap();
-      _pause?.cancel();
-    }
-    if (_editing) return _editor.move(p, _pages[_ink.page]!.traces);
     if (!(Offset.zero & _ink.page!.size).contains(p)) return;
     if (_erase) {
       final previous = _ink.erased.length;
@@ -369,23 +361,19 @@ class _WritingSurfaceState extends State<WritingSurface> {
   void _up(PointerUpEvent e) {
     if (_pen == e.pointer) {
       _guardPalm();
-      final handled = _handleTap(e);
-      if (!handled) _finishTap();
-      if (_editing) {
-        final value = _editor.finish(e.localPosition - _origin, _pages[_ink.page]!.traces, _strokes,
-            handleTap: !handled);
-        if (value != null) widget.onEdit(value);
-        if (_quickEdit && !_editor.hasSelection) setState(() => _quickEdit = false);
-      } else if (!handled && _erase) {
+      if (_erase) {
         if (_ink.erased.isNotEmpty) {
           _commit(_strokes.where((s) => !_ink.erased.contains(s)).toList());
         }
-      } else if (!handled && _ink.samples.isNotEmpty) {
+      } else if (_ink.samples.isNotEmpty) {
         if ((_ink.samples.last.point - (e.localPosition - _origin)).distance > .5) _sample(e);
         _saveStroke(_ink.page!, _ink.samples);
-        _dotTime = _ink.samples.length == 1 ? e.timeStamp : null;
       }
-      _reset();
+      if (widget.tool == Tool.anchor) {
+        setState(_reset);
+      } else {
+        _reset();
+      }
     } else if (e.pointer == _finger?.pointer) {
       final delta = e.localPosition - _finger!.localPosition;
       final duration = e.timeStamp - _finger!.timeStamp;
@@ -394,18 +382,30 @@ class _WritingSurfaceState extends State<WritingSurface> {
         setState(() => _finger = null);
         return;
       }
+      final position = _finger!.localPosition;
       _finger = null;
+      final page = _touchPage;
+      final tap = delta.distance < 12 && duration.inMilliseconds < 430;
+      if (tap && !widget.hidden && page != null && !_editor.isDragging &&
+          (!_editing || delta.distance < 4) && _handleTap(page, position)) {
+        return;
+      }
+      _cancelTap();
+      if (_editing && !widget.hidden) {
+        if (page == null && _editor.hasSelection) return _clearEdit();
+        if (page != null) {
+          final selected = _editor.hasSelection || _quickEdit;
+          final value = _editor.finish(e.localPosition - _origin, _pages[page]!.traces, _strokes,
+              handleTap: tap);
+          if (value != null) widget.onEdit(value);
+          if (_quickEdit && !_editor.hasSelection) setState(() => _quickEdit = false);
+          if (selected || _editor.hasSelection) return;
+        }
+      }
       if (delta.dx.abs() > 42 && delta.dx.abs() > delta.dy.abs() * 1.25) {
         widget.onTurn(delta.dx < 0 ? 1 : -1);
-      } else if (delta.distance < 12 && duration.inMilliseconds < 430) {
-        final ratio = e.localPosition.dx / context.size!.width;
-        if (ratio < 1 / 3) {
-          widget.onTurn(-1);
-        } else if (ratio < 2 / 3) {
-          widget.onFocus();
-        } else {
-          widget.onTurn(1);
-        }
+      } else if (tap) {
+        _navigate(e.localPosition);
       }
     }
   }
@@ -414,7 +414,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
     _hold?.cancel();
     _selection = null;
     _pen = null;
-    _tapDown = null;
+    _touchPage = null;
     _finger = null;
     _ink.clear();
   }
@@ -423,28 +423,27 @@ class _WritingSurfaceState extends State<WritingSurface> {
     final colors = Theme.of(context).colorScheme;
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerHover: (e) { if (_stylus(e)) _guardPalm(); },
+      onPointerHover: (e) { if (_stylus(e) && _finger == null) _guardPalm(); },
       onPointerDown: _down,
       onPointerMove: (e) {
         if (_pen == e.pointer) _sample(e);
         if (_finger?.pointer != e.pointer) return;
         if (_selection != null) {
           setState(() => _selection!.move(e.localPosition));
+        } else if (_editing && _editor.hasSelection && _touchPage != null) {
+          _editor.move(e.localPosition - _origin, _pages[_touchPage]!.traces);
         } else if ((e.localPosition - _finger!.localPosition).distance > kTouchSlop) {
           _hold?.cancel();
         }
       },
       onPointerUp: _up,
       onPointerCancel: (e) {
-        if (_pen == e.pointer) {
-          _finishTap();
-          _endNote();
-          if (_editing) _editor.clear();
-          if (_quickEdit) setState(() => _quickEdit = false);
-        }
         if (_pen == e.pointer || _finger?.pointer == e.pointer) {
+          _cancelTap();
+          if (_pen == e.pointer) _endNote();
+          if (_editing) _clearEdit();
           if (_selection != null) _dismiss();
-          _reset();
+          setState(_reset);
         }
       },
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -489,7 +488,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   @override
   Widget build(BuildContext context) {
     return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
-      TapRegion(onTapOutside: (_) => _finishTap(), child: _surface()),
+      TapRegion(onTapOutside: (_) => _cancelTap(), child: _surface()),
       // The floating toolbar can otherwise cover either selection handle or the menu.
       if (_selection == null && widget.toolbar != null) widget.toolbar!,
       if (_editing && !widget.hidden)
