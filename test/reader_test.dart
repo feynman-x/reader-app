@@ -863,6 +863,19 @@ void main() {
     expect(reading.notes[0], same(after));
   });
 
+  test('merge uses a 24dp edge gap, nearest distance and overlap priority', () {
+    const box = Rect.fromLTWH(0, 0, 10, 10);
+    Rect? match(List<Rect> notes) => AnchorEditor.mergeCandidate(box, notes, (r) => r);
+    const edge = Rect.fromLTWH(34, 0, 10, 10);
+    const near = Rect.fromLTWH(26, 0, 10, 10);
+    const overlap = Rect.fromLTWH(9, 0, 10, 10);
+    expect(match([edge]), edge);
+    expect(match([edge.shift(const Offset(.01, 0))]), isNull);
+    expect(match([const Rect.fromLTWH(28, 28, 10, 10)]), isNull);
+    expect(match([edge, near]), near);
+    expect(match([near, overlap]), overlap);
+  });
+
   testWidgets('overlap joins the entire writing session to the largest match only', (tester) async {
     final reading = await openSpread(tester);
     final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
@@ -877,21 +890,24 @@ void main() {
     await write(60, 55);
     final first = reading.notes[0]!.first;
     await tester.pump(const Duration(seconds: 3));
-    await write(70, 0);
+    await write(90, 0);
     await write(120, 55);
     final second = reading.notes[0]!.last;
     expect(second.groupKey, isNot(first.groupKey));
     await tester.pump(const Duration(seconds: 3));
-    await write(140, 20);
-    await write(30, 10, const Offset(50, 30));
+    await write(160, 20);
+    await write(30, 10, const Offset(70, 30));
     await write(90, 20);
     final notes = reading.notes[0]!;
     expect(notes.skip(4).map((s) => s.groupKey), everyElement(first.groupKey));
     expect(notes[2].groupKey, second.groupKey);
-    final expected = origin.translate(140, 20);
+    final expected = origin.translate(160, 20);
     expect((notes[4].project(page).single.bounds.center - expected).distance, lessThan(.01));
     await tester.pump(const Duration(seconds: 3));
     await write(20, 20);
+    expect(reading.notes[0]!.last.groupKey, first.groupKey);
+    await tester.pump(const Duration(seconds: 3));
+    await write(185, 20);
     expect(reading.notes[0]!.last.groupKey, first.groupKey);
     await tester.pumpAndSettle();
   });
@@ -924,7 +940,7 @@ void main() {
     expect(hint, findsOneWidget);
     await tester.pump(const Duration(milliseconds: 400));
     expect(reading.notes[0], same(pair));
-    final third = await tester.startGesture(b.translate(3, 0), kind: pen);
+    final third = await tester.startGesture(b.translate(30, 0), kind: pen);
     await tester.pump();
     expect(hint, findsNothing);
     await third.up();
@@ -1044,7 +1060,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('钢笔'));
     await tester.pumpAndSettle();
-    await write(right.translate(3, 0));
+    await write(right.translate(30, 0));
     expect(reading.notes[0]!.last.group, isNot(other.group));
     await tester.tap(find.byTooltip('下一页'));
     await tester.pumpAndSettle();

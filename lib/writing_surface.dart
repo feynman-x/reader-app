@@ -75,20 +75,12 @@ class _WritingSurfaceState extends State<WritingSurface> {
     }
   }
 
-  Stroke? _overlap(BookPage page, List<Trace> traces, Stroke stroke) {
+  Stroke? _nearbyNote(BookPage page, List<Trace> traces, Stroke stroke) {
     final box = boundsOf(_ink.samples).inflate(stroke.width / 2);
-    Stroke? best;
-    var area = 0.0;
-    for (final (other, bounds) in _noteBounds(traces)) {
-      if (other.groupKey == _lastStroke?.groupKey) continue;
-      final overlap = bounds.intersect(box);
-      if (!overlap.isEmpty && overlap.width * overlap.height > area &&
-          page.lines.any((line) => line.paragraph != null && line.contains(other.anchor))) {
-        best = other;
-        area = overlap.width * overlap.height;
-      }
-    }
-    return best;
+    final match = AnchorEditor.mergeCandidate(box, _noteBounds(traces), (group) => group.$2,
+        eligible: (group) => group.$1.groupKey != _lastStroke?.groupKey &&
+            page.lines.any((line) => line.paragraph != null && line.contains(group.$1.anchor)));
+    return match?.$1;
   }
 
   void _saveStroke() {
@@ -99,7 +91,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
         widget.tool == Tool.marker, traces, noteId: previous?.group ?? DateTime.now().microsecondsSinceEpoch);
     // Lock the first matching group so a later stroke cannot fuse two old notes.
     final target = _joined || stroke.marker || stroke.rangeEnd != null
-        ? null : _overlap(page, traces, stroke);
+        ? null : _nearbyNote(page, traces, stroke);
     // A text note can be moved over an illustration.
     final continueOverImage = _joined && stroke.group == null && !stroke.marker && stroke.rangeEnd == null;
     if (stroke.group == null && target == null && !continueOverImage) {

@@ -102,24 +102,30 @@ class AnchorEditor extends ChangeNotifier {
 
   static const _mergeDistance = 24.0;
 
-  void _previewMerge() {
-    final box = _boundsOf(_selected).shift(_shift);
+  static T? mergeCandidate<T>(Rect box, Iterable<T> candidates, Rect Function(T) bounds,
+      {bool Function(T)? eligible}) {
     var bestDistanceSquared = _mergeDistance * _mergeDistance;
     var bestArea = -1.0;
-    _merge = null;
-    for (final group in _candidates) {
-      final overlap = box.intersect(group.bounds);
+    T? best;
+    for (final group in candidates) {
+      final overlap = box.intersect(bounds(group));
       // Negative intersection dimensions are the gaps between the two axes' intervals.
       final dx = math.min(0.0, overlap.width);
       final dy = math.min(0.0, overlap.height);
       final squared = dx * dx + dy * dy;
       final area = overlap.isEmpty ? 0.0 : overlap.width * overlap.height;
       if (squared < bestDistanceSquared || (squared == bestDistanceSquared && area > bestArea)) {
+        if (eligible != null && !eligible(group)) continue;
         bestDistanceSquared = squared;
         bestArea = area;
-        _merge = group;
+        best = group;
       }
     }
+    return best;
+  }
+
+  void _previewMerge() {
+    _merge = mergeCandidate(_boundsOf(_selected).shift(_shift), _candidates, (group) => group.bounds);
     mergeTarget.value = _merge?.traces.first.stroke;
   }
 
