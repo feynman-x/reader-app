@@ -105,6 +105,49 @@ class _ShelfState extends State<Shelf> {
     }
   }
 
+  Future<void> _delete(Entry entry) async {
+    if (_busy) return;
+    final selected = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => SafeArea(child: ListTile(
+        leading: const Icon(Icons.delete_outline),
+        title: const Text('删除书籍'),
+        textColor: Theme.of(context).colorScheme.error,
+        iconColor: Theme.of(context).colorScheme.error,
+        onTap: () => Navigator.pop(context, true),
+      )),
+    );
+    if (selected != true || !mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text('删除《${entry.title}》？'),
+        content: const Text('将永久删除本地副本、阅读进度和手写批注。原始 EPUB 和已导出的文件会保留。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+              child: const Text('删除')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await _library!.deleteBook(entry.id);
+      if (mounted) {
+        setState(() {
+          _entries.remove(entry);
+          _busy = false;
+        });
+      }
+    } catch (_) {
+      _message('无法删除这本书');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -138,6 +181,7 @@ class _ShelfState extends State<Shelf> {
                       final entry = _entries[index];
                       return InkWell(
                         onTap: () => _open(entry.id),
+                        onLongPress: () => _delete(entry),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Expanded(child: _Cover(entry)),
                           const SizedBox(height: 14),

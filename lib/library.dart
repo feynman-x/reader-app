@@ -171,6 +171,15 @@ class Library {
     await File('${root.path}/last').writeAsString(id);
   }
 
+  Future<void> deleteBook(String id) async {
+    if (id != sampleId && !RegExp(r'^[a-f0-9]{64}$').hasMatch(id)) {
+      throw const FormatException('书籍标识无效');
+    }
+    await Future.wait([_pending, _packing]);
+    if (await lastBook() == id) await remember('');
+    await Directory('${root.path}/$id').delete(recursive: true);
+  }
+
   Future<List<Entry>> shelf() async {
     await Future.wait([_pending, _packing]);
     final books = <Entry>[];

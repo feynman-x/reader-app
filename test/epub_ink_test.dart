@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_reader/epub.dart';
 import 'package:ink_reader/epub_ink.dart';
 import 'package:ink_reader/ink.dart';
 import 'package:ink_reader/library.dart';
+import 'package:ink_reader/main.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +29,60 @@ void main() {
     library = Library(await Directory('${base.path}/books').create());
   });
   tearDown(() => base.delete(recursive: true));
+
+  testWidgets('shelf deletion requires confirmation and can be cancelled', (tester) async {
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => base.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() async {
+      await library.read(importedBytes: source);
+      await library.remember('');
+    });
+    await tester.pumpWidget(const InkReader());
+    Future<void> waitForShelf() async {
+      for (var i = 0; i < 100 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    }
+    await waitForShelf();
+    for (final action in ['取消', '删除']) {
+      await tester.longPress(find.text('山水之间').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除书籍'));
+      await tester.pumpAndSettle();
+      expect(find.text('删除《山水之间》？'), findsOneWidget);
+      await tester.tap(find.text(action));
+      await tester.pump();
+      await waitForShelf();
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('山水之间'), findsNothing);
+  });
+
+  test('deleting a book removes only its local data and clears its resume entry', () async {
+    final original = await File('${base.path}/original.epub').writeAsBytes(source);
+    final book = await library.read(importedBytes: await original.readAsBytes());
+    final id = await library.lastBook();
+    await library.read(id: Library.sampleId);
+    await library.remember(id);
+    await book.savePosition();
+    book.notes[0] = [stroke];
+    await book.saveInk();
+    final packing = book.flushInk();
+    await library.deleteBook(id);
+    await packing;
+    expect(await book.directory.exists(), isFalse);
+    expect(await original.readAsBytes(), source);
+    expect(await library.lastBook(), isEmpty);
+    expect((await library.shelf()).single.id, Library.sampleId);
+    await library.deleteBook(Library.sampleId);
+    expect(await library.shelf(), isEmpty);
+    expect(await library.lastBook(), isEmpty);
+    expect((await library.read(importedBytes: source)).notes, isEmpty);
+  });
 
   test('note backgrounds survive EPUB export and older strokes stay transparent', () async {
     final book = await library.read(importedBytes: source);

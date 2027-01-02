@@ -1,7 +1,7 @@
 name: ink_reader
 description: 页间，支持随文手写的 EPUB 阅读器。
 publish_to: 'none'
-version: 0.1.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ^3.12.2
