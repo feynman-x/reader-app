@@ -169,7 +169,7 @@ void main() {
     var strokes = [
       for (final dx in [0.0, .8])
         Stroke((block: 2, offset: 4), null, Colors.green, 3, false,
-            [sample(Offset(dx, 2))], group: 8),
+            [sample(Offset(dx, 2))], group: 8, background: NoteBackground.paper),
     ];
     final initial = visibleInk(strokes, page);
     editor.selectGroup(page, initial, strokes.first);
@@ -183,6 +183,7 @@ void main() {
       for (final (i, trace) in after.indexed) {
         expect((trace.bounds.center - initial[i].bounds.center).distance, lessThan(.01));
         expect(trace.stroke.rangeEnd, isNull);
+        expect(trace.stroke.background, NoteBackground.paper);
         expect(trace.stroke.groupKey, strokes.first.groupKey);
       }
     }
@@ -206,7 +207,7 @@ void main() {
     final strokes = [
       for (final id in [1, 2, 3])
         Stroke((block: 2, offset: id + 2), null, Colors.green, 4, false,
-            [sample(Offset.zero)], group: id),
+            [sample(Offset.zero)], group: id, background: id == 1 ? NoteBackground.yellow : null),
     ];
     const start = Offset(300, 180);
     final traces = [
@@ -229,6 +230,8 @@ void main() {
     preview(465, 180, null);
     final merged = editor.finish(const Offset(526, 180), traces, strokes)!;
     expect(merged.first.groupKey, strokes[2].groupKey);
+    expect(merged.first.background, NoteBackground.yellow);
+    expect(merged.last.background, NoteBackground.yellow);
     expect(merged[1], same(strokes[1]));
     expect(editor.mergeTarget.value, isNull);
   });
@@ -239,6 +242,7 @@ void main() {
     Stroke note(int glyph, int group, double shift) => Stroke(
         (block: 2, offset: glyph), null, Colors.green, 3, false,
         [sample(Offset(shift, 0)), sample(Offset(shift + 1, 1))], group: group,
+        background: group == 2 ? NoteBackground.sketch : NoteBackground.floating,
         anchorEnd: group == 2 ? (block: 2, offset: 17) : null);
     final strokes = [note(3, 1, 0), note(3, 1, 1), note(12, 2, 0),
         note(12, 2, 1), note(12, 3, 1.6)];
@@ -256,6 +260,7 @@ void main() {
     final merged = editor.finish(end, traces, strokes)!;
     expect(editor.mergeTarget.value, isNull);
     expect(merged.take(4).every((s) => s.groupKey == strokes[2].groupKey), isTrue);
+    expect(merged.take(4).map((s) => s.background), everyElement(NoteBackground.sketch));
     expect(merged.take(4).every((s) => s.anchorEnd == (block: 2, offset: 17)), isTrue);
     expect(merged.last, same(strokes.last));
     final restored = visibleInk([for (final s in merged) Stroke.fromJson(jsonDecode(jsonEncode(s)))], page);
@@ -818,6 +823,67 @@ void main() {
     await tester.tap(find.byTooltip('重做'));
     await tester.pumpAndSettle();
     expect(reading.notes[0], same(after));
+  });
+
+  testWidgets('note backgrounds toggle, move, undo and extend with the right-page group', (tester) async {
+    final reading = await openSpread(tester);
+    final printed = find.byType(PrintedPage).last;
+    final page = tester.widget<PrintedPage>(printed).page;
+    final origin = tester.getTopLeft(printed);
+    final a = origin + page.lines[3].glyphBox(2).center;
+    final b = a.translate(120, 0);
+    const pen = PointerDeviceKind.stylus;
+    for (final p in [a, b, b, b]) {
+      await tester.tapAt(p, kind: pen);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final key = reading.notes[0]!.first.groupKey;
+    const names = ['纸张同色', '淡黄便签', '悬浮纸片', '手绘边缘'];
+    Future<void> choose(String name) async {
+      final button = find.byTooltip(name);
+      expect(tester.getRect(printed).contains(tester.getCenter(button)), isTrue);
+      await tester.tap(button, kind: pen);
+      await tester.pump();
+      expect(reading.notes[0], hasLength(2));
+      expect(reading.notes[0]!.map((s) => s.groupKey), everyElement(key));
+    }
+    for (final style in NoteBackground.values) {
+      await choose(names[style.index]);
+      expect(reading.notes[0]!.map((s) => s.background), everyElement(style));
+    }
+    await choose(names.last);
+    expect(reading.notes[0]!.map((s) => s.background), everyElement(isNull));
+    await choose(names[1]);
+    final before = reading.notes[0]!;
+    final drag = await tester.startGesture(b, kind: pen);
+    const delta = Offset(40, 70);
+    await drag.moveBy(delta);
+    await tester.pump();
+    expect(find.byTooltip(names.first), findsNothing);
+    await drag.up();
+    await tester.pump();
+    final moved = reading.notes[0]!;
+    expect(moved.map((s) => s.background), everyElement(NoteBackground.yellow));
+    expect((visibleInk(moved, page).first.bounds.center + origin - a - delta).distance, lessThan(.01));
+    await tester.tapAt(b.translate(130, 180), kind: pen);
+    await tester.pump();
+    expect(find.byTooltip(names.first), findsNothing);
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(reading.notes[0], same(before));
+    await tester.tap(find.byTooltip('撤销'));
+    await tester.pump();
+    expect(reading.notes[0]!.first.background, isNull);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('重做'));
+      await tester.pump();
+    }
+    for (final x in [18.0, 38.0]) {
+      await tester.tapAt(b + delta + Offset(x, 0), kind: pen);
+      await tester.pump();
+    }
+    expect(reading.notes[0], hasLength(4));
+    expect(reading.notes[0]!.map((s) => s.background), everyElement(NoteBackground.yellow));
   });
 
   testWidgets('double tap moves the whole right-page group without adding ink or undo steps', (tester) async {

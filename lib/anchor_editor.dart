@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'ink.dart';
 import 'layout.dart';
+import 'note_background.dart';
 import 'text_selection.dart';
 
 typedef _Group = ({List<Trace> traces, Rect bounds, _Target target});
@@ -219,6 +220,41 @@ class AnchorEditor extends ChangeNotifier {
     _showTarget();
   }
 
+  Rect? backgroundFrame(BookPage page, List<Trace> traces) {
+    if (page != _page || !hasSelection || _dragging || moving.value.isNotEmpty) return null;
+    final key = _selected.first.stroke.groupKey;
+    if (_selected.any((t) => t.stroke.groupKey != key) ||
+        traces.any((t) => t.stroke.groupKey == key && !t.stroke.marker &&
+            t.stroke.rangeEnd == null && !_selected.contains(t))) {
+      return null;
+    }
+    // Reserve room for nearby anchor grips and the magnified glyph.
+    final frame = _frame;
+    final target = _target!;
+    final range = _range(target);
+    final glyph = _box(target);
+    var occupied = frame;
+    for (final grip in [range.startHandle, range.endHandle, _connector(target, range)]) {
+      if (frame.inflate(60).contains(grip)) {
+        occupied = occupied.expandToInclude(Rect.fromCircle(center: grip, radius: 8));
+      }
+    }
+    if (target.end == null && glyph.overlaps(frame)) {
+      final area = glyph.expandToInclude(frame);
+      final height = math.max(40.0, math.max(26.0, target.line.unit * 1.25) * 1.2 + 12);
+      final above = area.top > height + 12;
+      occupied = occupied.expandToInclude(area.translate(0, (above ? -1 : 1) * (height + 12)));
+    }
+    return occupied;
+  }
+
+  NoteBackground? get background => _selected.first.stroke.background;
+
+  List<Stroke> toggleBackground(List<Stroke> strokes, NoteBackground style) {
+    final next = background == style ? null : style;
+    return _replace(strokes, (t) => Trace(t.stroke.withBackground(next), t.samples));
+  }
+
   void _showTarget() {
     final anchor = _selected.first.stroke.anchor;
     _target = (line: _page!.lines.firstWhere((l) => l.contains(anchor)), glyph: anchor.offset,
@@ -242,6 +278,7 @@ class AnchorEditor extends ChangeNotifier {
         return null;
       }
       if (merge != null) {
+        final style = merge.traces.first.stroke.background ?? background;
         final source = _selected.toSet();
         _selected.addAll(merge.traces);
         final box = _boundsOf(source).shift(delta).expandToInclude(merge.bounds);
@@ -253,7 +290,7 @@ class AnchorEditor extends ChangeNotifier {
             for (final s in trace.samples) (point: s.point + delta, pressure: s.pressure),
           ]) : trace;
           return Trace(moved.reanchor(_page!, merge.target.line, merge.target.glyph, margin, id,
-              anchorEnd: merge.target.end),
+              anchorEnd: merge.target.end).withBackground(style),
               moved.samples);
         });
       }
@@ -279,8 +316,9 @@ class AnchorEditor extends ChangeNotifier {
     final side = _selected.first.stroke.margin;
     final margin = _selected.every((t) => t.stroke.margin == side) ? side : 0;
     _target = target;
+    final style = background;
     return _replace(strokes, (t) => Trace(
-        t.reanchor(_page!, target.line, target.glyph, margin, group, anchorEnd: target.end), t.samples));
+        t.reanchor(_page!, target.line, target.glyph, margin, group, anchorEnd: target.end).withBackground(style), t.samples));
   }
 
   List<Stroke> _replace(List<Stroke> strokes, Trace Function(Trace) change) {
@@ -455,7 +493,8 @@ class AnchorPainter extends CustomPainter {
   final Color accent;
   final double? reveal;
   final double fusion;
-  AnchorPainter(this.editor, this.page, this.accent, {this.reveal, this.fusion = 0}) : super(repaint: editor);
+  final Color? paper;
+  AnchorPainter(this.editor, this.page, this.accent, {this.reveal, this.fusion = 0, this.paper}) : super(repaint: editor);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -471,6 +510,10 @@ class AnchorPainter extends CustomPainter {
     if (reveal == null) {
       canvas.save();
       canvas.translate(editor._shift.dx, editor._shift.dy);
+      if (editor.moving.value.isNotEmpty && editor.background != null && paper != null) {
+        paintNoteBackground(canvas, AnchorEditor._boundsOf(editor._selected).inflate(6),
+            editor.background!, paper!, accent);
+      }
       for (final trace in editor._selected) {
         final path = Path();
         final first = trace.samples.first.point;
@@ -553,5 +596,5 @@ class AnchorPainter extends CustomPainter {
   @override
   bool shouldRepaint(AnchorPainter oldDelegate) =>
       oldDelegate.page != page || oldDelegate.editor != editor || oldDelegate.accent != accent ||
-      oldDelegate.reveal != reveal || oldDelegate.fusion != fusion;
+      oldDelegate.reveal != reveal || oldDelegate.fusion != fusion || oldDelegate.paper != paper;
 }

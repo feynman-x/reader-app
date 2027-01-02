@@ -31,6 +31,7 @@ class _PageInk {
   final _adjusted = <(Anchor, int, int?)>{};
   final _tiles = <(int, int), _InkTile>{};
   int linkRevision = 0;
+  bool hasBackground = false;
   (Anchor, int, int?)? activeNote;
   ui.Image? links;
   (double, Color)? linkStyle;
@@ -47,6 +48,7 @@ class _PageInk {
 
   void _index(Trace trace) {
     if (_includeNote(notes, trace)) {
+      if (trace.stroke.background != null) hasBackground = true;
       linkRevision++;
       if (activeNote != trace.stroke.groupKey) {
         activeNote = trace.stroke.groupKey;

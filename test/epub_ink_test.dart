@@ -28,6 +28,20 @@ void main() {
   });
   tearDown(() => base.delete(recursive: true));
 
+  test('note backgrounds survive EPUB export and older strokes stay transparent', () async {
+    final book = await library.read(importedBytes: source);
+    final notes = [for (final style in NoteBackground.values)
+      Stroke((block: 2, offset: 4), null, Colors.black, 2, false, dot.points,
+          group: style.index, background: style), stroke];
+    book.notes[0] = notes;
+    await book.saveInk();
+    final bytes = await (await book.exportCopy()).readAsBytes();
+    final other = Library(await Directory('${base.path}/other').create());
+    final imported = await other.read(importedBytes: bytes);
+    expect(imported.notes[0]!.map((s) => s.background), [...NoteBackground.values, null]);
+    expect(stroke.toJson(), isNot(contains('background')));
+  });
+
   test('export includes recent ink, preserves all book entries and reloads on an empty shelf', () async {
     final original = await File('${base.path}/original.epub').writeAsBytes(source);
     final book = await library.read(importedBytes: await original.readAsBytes());

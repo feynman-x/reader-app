@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'anchor_editor.dart';
 import 'ink.dart';
 import 'layout.dart';
+import 'note_background.dart';
 import 'text_selection.dart';
 
 part 'page_ink.dart';
@@ -130,7 +131,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
       final margin = anchor.margin == stroke.margin ? stroke.margin : 0;
       final id = anchor.group ?? stroke.group ?? DateTime.now().microsecondsSinceEpoch;
       Stroke attach(Trace trace) => trace.reanchor(page, line, anchor.anchor.offset, margin, id,
-          anchorEnd: anchor.anchorEnd);
+          anchorEnd: anchor.anchorEnd).withBackground(anchor.background);
       // Resuming an existing note normally changes only the new stroke.
       final movePrevious = previous != null && (target != null || anchor.margin != margin);
       final moveTarget = target != null && (anchor.margin != margin || anchor.group == null);
@@ -419,6 +420,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   }
 
   Widget _surface() {
+    final colors = Theme.of(context).colorScheme;
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerHover: (e) { if (_stylus(e)) _guardPalm(); },
@@ -451,6 +453,9 @@ class _WritingSurfaceState extends State<WritingSurface> {
           for (final page in _pages.keys)
             SizedBox(width: page.size.width, child: ClipRect(child: Stack(
               alignment: Alignment.topLeft, fit: StackFit.expand, children: [
+                if (!widget.hidden && _pages[page]!.hasBackground)
+                  RepaintBoundary(child: CustomPaint(painter: _NotePapers(_pages[page]!, _ink,
+                      _editing ? _editor : null, colors.surface, colors.primary))),
                 if (!widget.hidden)
                   RepaintBoundary(child: CustomPaint(painter: _NoteLinks(page, _pages[page]!, _ink,
                       _editing ? _editor : null,
@@ -471,7 +476,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
                       tween: Tween(begin: 0, end: target == null ? 0 : 1),
                       curve: Curves.easeOutCubic,
                       builder: (_, t, _) => CustomPaint(painter: AnchorPainter(
-                          _editor, page, Theme.of(context).colorScheme.primary, fusion: t)),
+                          _editor, page, colors.primary, fusion: t, paper: colors.surface)),
                     ),
                   )),
               ],
@@ -487,6 +492,16 @@ class _WritingSurfaceState extends State<WritingSurface> {
       TapRegion(onTapOutside: (_) => _finishTap(), child: _surface()),
       // The floating toolbar can otherwise cover either selection handle or the menu.
       if (_selection == null && widget.toolbar != null) widget.toolbar!,
+      if (_editing && !widget.hidden)
+        for (final page in _pages.keys)
+          Positioned(top: 0, bottom: 0, width: page.size.width,
+            left: page == widget.page ? 0 : null, right: page == widget.page ? null : 0,
+            child: ListenableBuilder(listenable: _editor, builder: (_, _) {
+              final frame = _editor.backgroundFrame(page, _pages[page]!.traces);
+              if (frame == null) return const SizedBox.shrink();
+              return NoteBackgroundBar(frame: frame, selected: _editor.background,
+                  onSelect: (style) => widget.onEdit(_editor.toggleBackground(_strokes, style)));
+            })),
       if (_selection case final selection?) ...[
         for (final box in selection.boxes)
           Positioned.fromRect(rect: box, child: const IgnorePointer(
@@ -553,6 +568,33 @@ class _LiveInk extends ChangeNotifier {
     revision.dispose();
     super.dispose();
   }
+}
+
+class _NotePapers extends CustomPainter {
+  final _PageInk saved;
+  final int revision;
+  final _LiveInk ink;
+  final AnchorEditor? editor;
+  final Color paper, accent;
+
+  _NotePapers(this.saved, this.ink, this.editor, this.paper, this.accent)
+      : revision = saved.linkRevision, super(repaint: editor?.moving ?? ink.revision);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final moving = editor?.moving.value;
+    final notes = ink.erased.isEmpty && moving?.isNotEmpty != true ? saved.notes :
+        _visibleNotes(saved.traces.where((t) => !ink.erased.contains(t.stroke) && moving?.contains(t) != true));
+    for (final (stroke, bounds) in notes.values) {
+      if (stroke.background case final style?) {
+        paintNoteBackground(canvas, bounds.inflate(6), style, paper, accent);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_NotePapers old) => old.saved != saved || old.revision != revision ||
+      old.editor != editor || old.paper != paper || old.accent != accent;
 }
 
 class _NoteLinks extends CustomPainter {
