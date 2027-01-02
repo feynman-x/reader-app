@@ -75,6 +75,8 @@ flutter build apk --release
 
 APK 位于 `build/app/outputs/flutter-apk/app-release.apk`。本地构建沿用 Flutter 模板的调试签名，仅供安装试用。
 
+Android Release 构建使用固定的虚拟路径注册 Flutter 插件。Gradle 在复制 APK 前检查包内文件。如果检测到用户主目录或插件注册文件的本机路径，构建会失败。请勿发布失败构建留下的 APK。
+
 ## 示例资源
 
 - 正文字体为 [Noto Serif SC Regular](https://github.com/notofonts/noto-cjk/tree/main/Serif/SubsetOTF/SC)。字体文件位于 `assets/NotoSerifSC-Regular.otf`，授权文件位于 `assets/OFL.txt`。
