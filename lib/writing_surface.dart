@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +40,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
   final _ink = _LiveInk();
   final _editor = AnchorEditor();
   final _clock = Stopwatch()..start();
+  late List<Stroke> _strokes;
   late Map<BookPage, List<Trace>> _traces;
   Offset _origin = Offset.zero;
   int? _pen;
@@ -55,13 +57,37 @@ class _WritingSurfaceState extends State<WritingSurface> {
   @override
   void initState() {
     super.initState();
+    _strokes = widget.strokes;
     _project();
   }
 
   void _project() {
     _traces = {
-      for (final page in [widget.page, ?widget.rightPage]) page: visibleInk(widget.strokes, page),
+      for (final page in [widget.page, ?widget.rightPage]) page: visibleInk(_strokes, page),
     };
+  }
+
+  // More than one stroke can arrive before the reader rebuilds. Advance the
+  // local snapshot immediately so the next pen event sees every completed edit.
+  void _commit(List<Stroke> next, {Stroke? appended}) {
+    _strokes = next;
+    if (appended == null || !_appendStroke(_ink.page!, appended)) _project();
+    widget.onEdit(next);
+  }
+
+  // A group shifted or scaled to fit the page needs a full projection.
+  bool _appendStroke(BookPage page, Stroke stroke) {
+    final traces = _traces[page]!;
+    if (traces.any((t) => t.adjustedToPage && t.stroke.groupKey == stroke.groupKey)) return false;
+    final trace = stroke.project(page).single;
+    final box = trace.bounds;
+    if (box.left < (stroke.margin > 0 ? page.rightEdge : 0) ||
+        box.right > (stroke.margin < 0 ? page.margin : page.size.width) ||
+        box.top < 0 || box.bottom > page.size.height) {
+      return false;
+    }
+    _traces[page] = [...traces, trace];
+    return true;
   }
 
   void _endNote() {
@@ -96,11 +122,12 @@ class _WritingSurfaceState extends State<WritingSurface> {
     final continueOverImage = _joined && stroke.group == null && !stroke.marker && stroke.rangeEnd == null;
     if (stroke.group == null && target == null && !continueOverImage) {
       _endNote();
-      widget.onEdit([...widget.strokes, stroke]);
+      _commit([..._strokes, stroke]);
       return;
     }
-    final next = [...widget.strokes];
-    if (target != null || continueOverImage || (previous != null && previous.margin != stroke.margin)) {
+    final next = [..._strokes];
+    final reanchor = target != null || continueOverImage || (previous != null && previous.margin != stroke.margin);
+    if (reanchor) {
       final anchor = target ?? previous!;
       final line = page.lines.firstWhere((l) => l.contains(anchor.anchor));
       final margin = anchor.margin == stroke.margin ? stroke.margin : 0;
@@ -122,7 +149,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
     next.add(stroke);
     _lastStroke = stroke;
     _notePage = page;
-    widget.onEdit(next);
+    _commit(next, appended: reanchor ? null : stroke);
     _pause = Timer(const Duration(seconds: 2), () {
       _endNote();
       if (widget.strokes.lastOrNull != stroke) return;
@@ -143,8 +170,9 @@ class _WritingSurfaceState extends State<WritingSurface> {
       _editor.clear();
       _reset();
     }
-    if (pageChanged || widget.strokes != oldWidget.strokes) {
+    if (pageChanged || widget.strokes != _strokes) {
       _reset();
+      _strokes = widget.strokes;
       _project();
       if (widget.tool == Tool.anchor) _editor.sync(_traces);
     }
@@ -262,7 +290,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
         if (value != null) widget.onEdit(value);
       } else if (_erase) {
         if (_ink.erased.isNotEmpty) {
-          widget.onEdit(widget.strokes.where((s) => !_ink.erased.contains(s)).toList());
+          _commit(_strokes.where((s) => !_ink.erased.contains(s)).toList());
         }
       } else if (_ink.samples.isNotEmpty) {
         if ((_ink.samples.last.point - (e.localPosition - _origin)).distance > .5) _sample(e);
@@ -301,6 +329,20 @@ class _WritingSurfaceState extends State<WritingSurface> {
     _ink.clear();
   }
 
+  // Keep completed strokes in a stable layer while the next batch fills up.
+  Widget _savedInk(BookPage page) {
+    final traces = _traces[page]!;
+    final split = traces.length ~/ 24 * 24;
+    final editor = widget.tool == Tool.anchor ? _editor : null;
+    return Stack(alignment: Alignment.topLeft, fit: StackFit.expand, children: [
+      if (split > 0)
+        RepaintBoundary(child: CustomPaint(isComplex: true, painter: _InkPainter(
+            _ink, widget, page, traces.sublist(0, split), editor))),
+      RepaintBoundary(child: CustomPaint(painter: _InkPainter(
+          _ink, widget, page, traces.sublist(split), editor))),
+    ]);
+  }
+
   Widget _surface() {
     return Listener(
       behavior: HitTestBehavior.opaque,
@@ -334,8 +376,7 @@ class _WritingSurfaceState extends State<WritingSurface> {
                   RepaintBoundary(child: CustomPaint(painter: _NoteLinks(page, _traces[page]!, _ink,
                       widget.tool == Tool.anchor ? _editor : null,
                       Theme.of(context).colorScheme.primary))),
-                RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page,
-                    _traces[page], widget.tool == Tool.anchor ? _editor : null))),
+                _savedInk(page),
                 RepaintBoundary(child: CustomPaint(painter: _InkPainter(_ink, widget, page))),
                 if (_hintPage == page)
                   RepaintBoundary(child: AnchorHint(_editor, page, onEnd: () => setState(_endNote))),
@@ -542,6 +583,6 @@ class _InkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_InkPainter oldDelegate) => traces == null ||
-      traces != oldDelegate.traces || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
+      !listEquals(traces, oldDelegate.traces) || editor != oldDelegate.editor || surface.night != oldDelegate.surface.night ||
       surface.hidden != oldDelegate.surface.hidden;
 }

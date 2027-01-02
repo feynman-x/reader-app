@@ -161,6 +161,7 @@ class Trace {
   final Stroke stroke;
   final List<Sample> samples;
   late Rect bounds = boundsOf(samples);
+  bool adjustedToPage = false;
   final double? highlightHeight;
   Trace(this.stroke, this.samples, {this.highlightHeight});
 
@@ -229,6 +230,7 @@ List<Trace> visibleInk(List<Stroke> strokes, BookPage page) {
       final s = trace.samples[i];
       trace.samples[i] = (point: target + (s.point - box.topLeft) * scale, pressure: s.pressure);
     }
+    trace.adjustedToPage = true;
     trace.bounds = boundsOf(trace.samples);
   }
   return traces;

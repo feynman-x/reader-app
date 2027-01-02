@@ -11,6 +11,7 @@ import 'package:ink_reader/ink.dart';
 import 'package:ink_reader/layout.dart';
 import 'package:ink_reader/library.dart';
 import 'package:ink_reader/reader.dart';
+import 'package:ink_reader/text_selection.dart';
 import 'package:ink_reader/writing_surface.dart';
 
 void main() {
@@ -960,7 +961,67 @@ void main() {
     expect(reading.notes[0]!.single, same(first));
   });
 
-  testWidgets('reading shows one dotted endpoint per distant note and none over its text', (tester) async {
+  testWidgets('quick strokes survive when the next pen down precedes the frame', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final start = page.lines[4].glyphBox(2).center;
+    const pen = PointerDeviceKind.stylus;
+    await tester.tapAt(start, kind: pen);
+    await tester.tapAt(start.translate(10, 0), kind: pen);
+    final third = await tester.startGesture(start.translate(20, 0), kind: pen);
+    await tester.pump();
+    await third.up();
+    await tester.pump();
+    final notes = reading.notes[0]!;
+    expect(notes, hasLength(3));
+    expect(notes.last.groupKey, notes.first.groupKey);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('erase and undo cover both old and recent strokes after a long note', (tester) async {
+    final reading = await openSpread(tester);
+    final page = tester.widget<PrintedPage>(find.byType(PrintedPage).first).page;
+    final start = page.lines[4].glyphBox(2).center;
+    for (var i = 0; i < 151; i++) {
+      await tester.tapAt(start.translate(i * 2, 0), kind: PointerDeviceKind.stylus);
+      await tester.pump();
+    }
+    final original = reading.notes[0]!;
+    expect(original, hasLength(151));
+    expect(original.map((s) => s.groupKey), everyElement(original.first.groupKey));
+    for (final point in [start, start.translate(300, 0)]) {
+      await tester.tapAt(point, kind: PointerDeviceKind.invertedStylus);
+      await tester.pump();
+    }
+    expect(reading.notes[0], isNot(contains(original.first)));
+    expect(reading.notes[0], isNot(contains(original.last)));
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('撤销'));
+      await tester.pumpAndSettle();
+    }
+    expect(reading.notes[0], same(original));
+  });
+
+  test('links remain visible over the anchor and inside all four corners', () {
+    final page = layout(const Size(800, 600)).pages.first;
+    final line = page.lines.firstWhere((l) => l.block == 2);
+    final range = PageSelection.forNote(page, line, 6, null);
+    final row = range.boxes.single;
+    final area = Offset.zero & page.size;
+    for (final center in [row.center, row.topCenter, row.bottomCenter, row.centerLeft, row.centerRight,
+        area.topLeft, area.topRight, area.bottomLeft, area.bottomRight]) {
+      final canvas = TestRecordingCanvas();
+      paintNoteLink(canvas, page, range, Rect.fromCenter(center: center, width: 32, height: 16), Colors.teal);
+      final dot = canvas.invocations.first.invocation.positionalArguments.first as Offset;
+      final path = canvas.invocations.last.invocation.positionalArguments.first as Path;
+      expect(area.deflate(5.99).contains(dot), isTrue);
+      expect(area.deflate(5.99).contains(path.getBounds().topLeft), isTrue);
+      expect(area.deflate(5.99).contains(path.getBounds().bottomRight), isTrue);
+      expect(path.computeMetrics().single.length, greaterThan(10));
+    }
+  });
+
+  testWidgets('reading shows one dotted endpoint per note even over its text', (tester) async {
     final page = layout(const Size(800, 600)).pages.first;
     final line = page.lines.firstWhere((l) => l.block == 2);
     Stroke note(int group, double dx) => Stroke((block: line.block, offset: 6), null,
@@ -972,7 +1033,7 @@ void main() {
     final marks = find.byType(CustomPaint).first;
     await show([note(1, 0)]);
     expect(tester.renderObject(marks), paints..path());
-    expect(tester.renderObject(marks), isNot(paints..circle()));
+    expect(tester.renderObject(marks), paints..circle(radius: 2.8)..path());
     await show([note(1, 4), note(1, 5)]);
     expect(tester.renderObject(marks), paints..path()..circle(radius: 2.8)..path());
     expect(tester.renderObject(marks), isNot(paints..circle()..circle()));
@@ -1021,9 +1082,9 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     final hint = find.byType(AnchorHint);
     final paint = find.descendant(of: hint, matching: find.byType(CustomPaint));
-    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..paragraph());
+    expect(tester.renderObject(paint), paints..circle(radius: 3.4)..path()..paragraph());
     await tester.pump(const Duration(seconds: 2));
-    expect(tester.renderObject(paint), paints..line(p2: glyph.bottomCenter)..paragraph());
+    expect(tester.renderObject(paint), paints..circle(radius: 3.4)..path()..paragraph());
     await tester.pumpAndSettle();
     expect(hint, findsNothing);
   });

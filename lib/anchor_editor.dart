@@ -376,27 +376,58 @@ void paintAnchorMark(Canvas canvas, PageSelection range, Color color) {
 void paintNoteLink(Canvas canvas, BookPage page, PageSelection range, Rect note, Color color,
     {double progress = 1, bool active = false}) {
   final rows = range.boxes.toList();
-  if (rows.any((row) => row.inflate(6).overlaps(note))) return;
   final row = rows.reduce((a, b) =>
       (a.center - note.center).distanceSquared <= (b.center - note.center).distanceSquared ? a : b);
-  final side = note.center.dx < row.center.dx ? -1.0 : 1.0;
-  final end = row.bottomCenter.translate(side * row.width * .36, -row.height * .055);
-  final gutter = side < 0 ? page.margin - 5 : page.rightEdge + 5;
+  final safe = (Offset.zero & page.size).deflate(6);
+  double x(double value) => value.clamp(safe.left, safe.right);
+  double y(double value) => value.clamp(safe.top, safe.bottom);
+  final close = row.inflate(16).overlaps(note);
+  final beside = note.left >= row.right || note.right <= row.left;
+  var side = note.center.dx < row.center.dx ? -1.0 : 1.0;
+  if (close && !beside) {
+    // Prefer the shorter hook unless it would run out of room at a page edge.
+    final left = math.min(note.left, row.left) - safe.left;
+    final right = safe.right - math.max(note.right, row.right);
+    if (math.min(left, right) < 16) {
+      side = left > right ? -1 : 1;
+    } else {
+      side = (note.left - row.left).abs() < (note.right - row.right).abs() ? -1 : 1;
+    }
+  }
+  final end = Offset(x(row.center.dx + side * row.width * .36), y(row.bottom - row.height * .055));
+  final gutter = x(side < 0 ? page.margin - 5 : page.rightEdge + 5);
   final atEdge = note.bottom < row.top && (gutter - note.center.dx).abs() < row.height * 2;
-  final dot = Offset((atEdge ? gutter : end.dx).clamp(note.left, note.right),
-      end.dy.clamp(note.top, note.bottom));
-  if ((dot - end).distance < 12) return;
-  final path = Path()..moveTo(dot.dx, dot.dy);
-  if (atEdge) {
-    // Turn in the margin, keeping the final segment in the line gap.
-    final turn = math.min(row.height * .55, (end.dx - gutter).abs() / 2);
-    path.cubicTo(gutter, dot.dy, gutter, end.dy - turn * 2, gutter, end.dy - turn);
-    path.quadraticBezierTo(gutter, end.dy, gutter - side * turn, end.dy);
-    path.quadraticBezierTo((gutter + end.dx) / 2, end.dy + 3, end.dx, end.dy);
+  final path = Path();
+  final Offset dot;
+  if (close) {
+    final edge = (beside ? -side : side) < 0 ? note.left : note.right;
+    // Separate the two ends vertically so the hook cannot fold back on itself.
+    final above = note.center.dy < end.dy;
+    final targetY = end.dy + (above ? -11 : 11);
+    dot = Offset(x(edge), y(targetY.clamp(note.top, note.bottom)));
+    path.moveTo(dot.dx, dot.dy);
+    if (beside) {
+      final bow = y(end.dy + (safe.bottom - end.dy < 14 ? -14 : 14));
+      path.cubicTo(dot.dx, bow, end.dx, bow, end.dx, end.dy);
+    } else {
+      final outer = x((side < 0 ? math.min(dot.dx, row.left) : math.max(dot.dx, row.right)) + side * 16);
+      path.cubicTo(outer, dot.dy, outer, end.dy, end.dx, end.dy);
+    }
   } else {
-    final bend = math.max(10.0, (dot.dx - end.dx).abs() * .42);
-    path.cubicTo(dot.dx, dot.dy + (end.dy - dot.dy) * .92,
-        end.dx + side * bend, end.dy + 2, end.dx, end.dy);
+    dot = Offset(x((atEdge ? gutter : end.dx).clamp(note.left, note.right)),
+        y(end.dy.clamp(note.top, note.bottom)));
+    path.moveTo(dot.dx, dot.dy);
+    if (atEdge) {
+      // Turn in the margin, keeping the final segment in the line gap.
+      final turn = math.min(row.height * .55, (end.dx - gutter).abs() / 2);
+      path.cubicTo(gutter, dot.dy, gutter, y(end.dy - turn * 2), gutter, y(end.dy - turn));
+      path.quadraticBezierTo(gutter, end.dy, x(gutter - side * turn), end.dy);
+      path.quadraticBezierTo((gutter + end.dx) / 2, y(end.dy + 3), end.dx, end.dy);
+    } else {
+      final bend = math.max(10.0, (dot.dx - end.dx).abs() * .42);
+      path.cubicTo(dot.dx, dot.dy + (end.dy - dot.dy) * .92,
+          x(end.dx + side * bend), y(end.dy + 2), end.dx, end.dy);
+    }
   }
   final pen = Paint()..color = color;
   canvas.drawCircle(dot, active ? 3.4 : 2.8, pen);
@@ -466,21 +497,11 @@ class AnchorPainter extends CustomPainter {
       return;
     }
     if (merge == null) canvas.drawRRect(frame, pen..strokeWidth = reveal == null ? 1.2 : 1.8);
-    var near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
+    final near = Offset(handle.dx.clamp(frame.left, frame.right), handle.dy.clamp(frame.top, frame.bottom));
     final gap = (near - handle).distance;
-    if (reveal != null && gap < 8) near = handle.dx < box.center.dx ? box.centerLeft : box.centerRight;
     final link = const Interval(.28, .66, curve: Curves.easeInOut).transform(t);
-    if (reveal != null && gap < 14) {
-      final tip = Offset.lerp(near, handle, link)!;
-      canvas.drawLine(near, tip, pen..strokeWidth = 2);
-      if (link < 1) {
-        canvas.drawCircle(tip, 9, Paint()..color = accent.withValues(alpha: .16));
-        canvas.drawCircle(tip, 4.5, Paint()..color = accent);
-      }
-    } else {
-      final note = reveal == null ? box : AnchorEditor._boundsOf(editor._selected).inflate(5);
-      paintNoteLink(canvas, page, range, note, accent, progress: link, active: true);
-    }
+    final note = reveal == null ? box : AnchorEditor._boundsOf(editor._selected).inflate(5);
+    paintNoteLink(canvas, page, range, note, accent, progress: link, active: true);
     if (link < 1) return;
     final pulse = Curves.easeOut.transform(const Interval(.66, 1).transform(t));
     if (pulse < 1) {
